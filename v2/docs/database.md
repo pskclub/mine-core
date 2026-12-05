@@ -44,6 +44,7 @@ err := ctx.DB().Where("status = ?", "active").Find(&users).Error
 | [Repository: writing](./repository-writes.md) | create, update, delete, upsert, batches, `RowsAffected` |
 | [Repository: relations](./repository-relations.md) | preload, joins, associations, and how to see an N+1 |
 | [Transactions](./database-transactions.md) | scope, locking, retries, isolation, the outbox |
+| [Context transactions](./database-context-transactions.md) | `core.DBTransaction`: a transaction carried by `ctx`, joining, savepoints, `AfterDBCommit` |
 | [Pagination](./database-pagination.md) | `PageOptions`, `Page[T]`, ordering, keyset paging |
 | [Repository: recipes](./repository-recipes.md) | complete endpoint and service shapes |
 | [Repository: testing](./repository-testing.md) | fakes, sqlite, postgres, transactions, concurrency |

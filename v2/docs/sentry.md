@@ -20,15 +20,16 @@ APP_SENTRY_DSN=https://xxx@sentry.io/123
 | `ctx.NewError(...)` ที่ status ≥ 500 | capture ทันทีตรงจุดที่สร้าง error (ยังมี context ครบที่สุด) พร้อมผูก event id กลับเข้า error | [context.go](../context.go) |
 | error ที่ handler `return` ออกมา | capture ถ้ายังไม่เคยถูก capture + ใส่ tag `http.method` / `http.route` | HTTP middleware |
 | **`ctx.Log()` ที่พก error status ≥ 500** | capture — error ที่ "จัดการเองแล้ว log ทิ้งไว้" จึงไม่หายไปจาก Sentry | logger bridge |
+| **`app.Log()` / log บน context ที่ไม่มี request หรือ run** | กติกาเดียวกัน — capture บนสำเนาของ hub ระดับ process (ไม่มี breadcrumb เพราะไม่มี scope ของใคร) | logger bridge |
 | **panic** ใน handler | capture ที่ level `fatal` + tag `panic=true` แล้วตอบ 500 (ไม่ crash) | recover middleware |
-| **job run fail** | capture พร้อม tag `job` / `run_id` / `attempt` / `queue` / `trigger` + log tail | job runner |
+| **job run fail** | capture **ทุก status** ที่ level `error` พร้อม tag `job` / `run_id` / `attempt` / `queue` / `trigger` + log tail | job runner |
 | **scheduler enqueue fail** | capture (tick ที่ไม่ได้กลายเป็น run จะไม่มีที่อื่นบันทึกเลย) | scheduler |
 | ทุกบรรทัด `ctx.Log()` | กลายเป็น **breadcrumb** ของ request/run นั้น | logger bridge |
 | ทุกบรรทัด `ctx.Log()` | ส่งเข้า **Sentry Logs** (ต้อง opt-in — ดูหัวข้อ Logs) | logger bridge |
 | query ผ่าน GORM ตอนเปิด tracing | กลายเป็น **span** ใน trace ของ request นั้น | `InstrumentGorm` |
 | HTTP call ขาออก (`core.Requester(ctx)`) | breadcrumb `http.client` (method, url, status, duration) | resty hook |
 | `mq.Publish` | breadcrumb `mq.publish` | mq |
-| query ผ่าน GORM | breadcrumb `db.*` (ต้อง opt-in — ดูหัวข้อ Database) | `InstrumentGorm` |
+| query ผ่าน GORM ที่ **fail หรือช้า** | breadcrumb `db.*` — `NewApp` ใส่ให้ทุก connection เมื่อเปิด Sentry (ดูหัวข้อ Database) | `InstrumentGorm` |
 
 ทุก event ไม่ว่ามาทางไหน มาพร้อมชุดเดียวกัน: user (`ctx.GetUser()`), scoped data
 (`ctx.GetAllData()`), config ที่ scrub แล้ว, `request_id`, `mode`
@@ -141,6 +142,10 @@ c.Sentry().CaptureError(err,
   (`PAYMENT_FAILED: gateway said no`)
 - **fingerprint default** = `["{{ default }}", code]` → ยังจัดกลุ่มตาม stack แต่แยกตาม code
 - **job ที่พัง** = `["job", <job name>, <code>]` → job เดียวพัง = issue เดียว ไม่ว่าจะ fail กี่ run
+  - เมื่อ error ตั้งอยู่บน cause ที่ไม่ใช่ `IError` (error จาก driver, library, panic) จะต่อ
+    **ชนิดของ cause** เป็นส่วนที่สี่ — ข้อความของ cause ที่ตัดเลขและ id ออกแล้ว เพราะ code
+    ในกรณีนั้นบอกแค่ว่า error ถูกจับที่ไหน ไม่ได้บอกว่าอะไรพัง: ถ้าไม่แยก job ที่พังแบบใหม่
+    จะถูกรวมเข้า issue ของการพังแบบเก่า และถ้า issue นั้นถูก archive ไว้ก็จะเงียบไปเลย
 
 ## ข้อมูลลับถูก mask ให้เสมอ
 
@@ -183,6 +188,18 @@ job run = unit of work เหมือน request จึงได้ hub, breadc
 // เปิดให้รายงานทุก attempt ได้ด้วย:
 APP_SENTRY_CAPTURE_RETRIES=true
 ```
+
+### run ที่ fail ถูกรายงานทุก status
+
+กติกา "status ≥ 500 = incident" ใช้กับ request เพราะ request มี **ผู้เรียก** — 404 หรือ
+409 คือคำตอบที่ส่งกลับไปบอกเขาแล้ว job ไม่มีผู้เรียก: run ที่ fail ด้วย 409 จาก
+upstream หรือ 429 จาก model ก็ `failed` เท่ากับ run ที่ fail ด้วย 500 และถ้าใช้เส้นแบ่ง
+เดียวกัน run นั้นจะไม่มีใครรู้เลย — ซึ่งใน service ที่ทุก layer คืน `IError` คือ run ที่
+fail เกือบทั้งหมด
+
+ดังนั้น run ที่จบแบบ `failed` ถูกส่งเสมอ ที่ level `error` ไม่ว่า error จะพก status อะไร
+`SENTRY_MIN_STATUS` ไม่มีผลกับ job (การ cancel ไม่ใช่ fail และไม่ถูกส่ง) อยากตัด
+failure ที่ไม่คุ้มเป็น issue ออก ใช้ `SENTRY_IGNORE_ERRORS`
 
 **Sentry Crons** — เปิดแล้ว job ที่มี `Schedule` จะส่ง check-in
 (`in_progress` → `ok`/`error`) ทุกครั้งที่ตารางเวลาสั่งให้รัน ทำให้ Sentry
@@ -268,6 +285,20 @@ c.Log().Error("charge failed", "err", err)   // Logs + breadcrumb + event (ถ�
 บรรทัดที่เขียนนอก request/run (ตอน boot, goroutine ของ worker เอง) ก็ถูกส่งเช่นกัน
 — ขาดแค่การผูก trace
 
+### บรรทัดนอก request/run ก็เป็น incident ได้
+
+กติกาที่ตัดสินว่าบรรทัดไหนคือ incident ไม่ได้พูดถึงว่าบรรทัดนั้นเขียนที่ไหน
+`app.Log().Error("scheduler", "err", err)` ตอน boot, goroutine ของ worker เอง หรือ
+context ที่สร้างจาก `context.Background()` เพื่อให้อยู่นานกว่า request — ทั้งหมดถูก
+ตัดสินด้วยตารางเดียวกับ `ctx.Log()` และกลายเป็น event เมื่อเข้าเกณฑ์
+
+ต่างกันสองอย่าง: event นั้นไม่มี scope ของ request (user, route, breadcrumb) เพราะ
+ไม่มี request ให้ถาม และบรรทัดนั้นไม่ทิ้ง breadcrumb — hub ระดับ process ใช้ร่วมกันทั้ง
+process ถ้าเก็บ trail ไว้ตรงนั้น ทุก event จะได้ log ของทุก goroutine ติดไปด้วย
+
+> ⚠️ ถ้าโค้ดเดิม log บน `app.Log()` แล้วเรียก `app.Sentry().CaptureError(err)` ตามเอง
+> ตอนนี้จะได้สอง issue — ลบการเรียกเองออก
+
 **กติกาข้อเดียวยังเหมือนเดิม**: Logs ไม่เกี่ยวกับการตัดสินว่าอะไรคือ incident
 บรรทัดที่พก error 5xx ยังกลายเป็น event เหมือนเดิม การเปิด Logs แค่ทำให้ทุกบรรทัด
 ค้นหาได้ ไม่ได้เปลี่ยนว่าอะไรจะเด้งเป็น issue
@@ -301,7 +332,20 @@ c.Meter().Duration("gateway.latency", time.Since(start))   // เป็น ms �
 - attr ผ่าน scrubber ชุดเดียวกับทุกช่องทาง และคงชนิดข้อมูล (int/float/bool)
 - ปิดอยู่ = ทุก method เป็น no-op ไม่ต้อง `if` และเช็คได้ด้วย `ctx.Meter().Enabled()`
 
-## Database (opt-in)
+## Database
+
+เมื่อเปิด Sentry `NewApp` จะเรียก `InstrumentGorm` ด้วยค่า default ให้ทุก connection ที่
+ส่งมาทาง `WithSQL` — statement ที่ **fail หรือช้า** จึงอยู่บน issue เสมอโดยไม่ต้องขอ
+
+เหตุผลที่ไม่ปล่อยให้เป็น opt-in: บรรทัด `query failed` ของ SQL logger ถูกเขียนด้วย
+logger ที่ `NewDatabase` สร้างไว้ก่อนจะมี App จึงไปถึงแค่ stdout ไม่เคยถึง Sentry — และ
+ต่อเข้าไปตรงๆ ไม่ได้ เพราะบรรทัดนั้นพก statement ที่ **แทนค่าจริงลงไปแล้ว** ซึ่งคือข้อมูล
+ของ row ถ้าไม่มี breadcrumb นี้ issue ของ write ที่พังจะบอกแค่ "duplicate key" โดยไม่
+บอกว่า statement ไหน และ write ที่ error ถูกจัดการ ณ จุดเกิด (ลงคิว, นับเป็นสถิติ) จะ
+ไม่ทิ้งร่องรอยใน Sentry เลย
+
+อยากปรับค่าเอง เรียก `InstrumentGorm` ได้ทั้งก่อนและหลัง `NewApp` — ค่าที่ตั้งเองชนะเสมอ
+ไม่อยากได้เลยทั้ง service ส่ง `core.WithoutSQLBreadcrumbs()` ให้ `NewApp`
 
 ```go
 db, _ := core.NewDatabase(env)
@@ -312,6 +356,10 @@ _ = core.InstrumentGorm(db, core.SentryGormOptions{
 })
 app, _ := core.NewApp(env, core.WithSQL("default", db))
 ```
+
+ครอบทุกทางที่ GORM รัน statement: query, create, update, delete, raw (`Exec`) และ
+row (`Row()` / `Rows()`) — `Commit` ที่พังไม่อยู่ในนี้ เพราะไม่ใช่ statement ที่ผ่าน callback
+และ error ของมันถูกคืนให้ผู้เรียกอยู่แล้ว
 
 default บันทึกเฉพาะ query ที่ **ช้า** หรือ **fail** เพราะ breadcrumb มีโควตา 50 อัน
 ต่อ event — ถ้าใส่ทุก `SELECT` บรรทัดที่อธิบายสาเหตุจริงจะถูกดันหายไป

@@ -115,6 +115,16 @@ func withoutCapture(ctx context.Context) context.Context {
 	return context.WithValue(ctx, ctxKeyNoCapture{}, true)
 }
 
+// uncaptured is l for the framework's own lines about a failure it reports by
+// another road — the runner's "job run failed" beside the run's own issue, the
+// model call's line about an error it is in the middle of returning. Such a
+// line is written on the process logger, which now reports what it is handed;
+// without this each of those failures would be two issues, and the second
+// would have none of the scope the first was reported with.
+func uncaptured(l ILogger) ILogger {
+	return boundTo(l, withoutCapture(context.Background()))
+}
+
 func capturesDisabled(ctx context.Context) bool {
 	disabled, _ := ctx.Value(ctxKeyNoCapture{}).(bool)
 	return disabled
@@ -150,9 +160,34 @@ func (h *sentryLogHandler) Handle(ctx context.Context, r slog.Record) error {
 		if !h.crumbsOff && !breadcrumbsDisabled(ctx) && r.Level >= h.min {
 			hub.AddBreadcrumb(h.crumb(r), nil)
 		}
+	} else if h.hub != nil && !capturesDisabled(ctx) && h.reportable(r) {
+		h.capture(h.processHub(), r)
 	}
 	h.stream(ctx, r)
 	return h.inner.Handle(ctx, r)
+}
+
+// processHub is where a line written outside any request or run is reported:
+// a copy of the process hub, made for this one line.
+//
+// The rule that decides whether a line is an incident says nothing about where
+// it was written, and for a long time the code did: only a line on a context
+// carrying a hub — a request's, a run's — could become an event. app.Log() is
+// neither, and neither is a context somebody built from context.Background()
+// to outlive the request. So `app.Log().Error("scheduler", "err", err)` at
+// boot, a worker's own goroutine, a consumer that could not reconnect: each an
+// Error line with its error attached, each exactly what the rule calls an
+// incident, and each a line on stdout that Sentry never heard of. A worker
+// that failed to start and exited said so to nobody.
+//
+// A copy rather than the hub itself, because reporting pushes a scope and the
+// process hub is shared by every goroutine in the process: two lines at once
+// would pop each other's. For the same reason the line leaves no breadcrumb —
+// a trail on the shared scope would be every goroutine's lines on every
+// event. The copy carries what the process hub knows (release, environment,
+// the global tags) and nothing of any request.
+func (h *sentryLogHandler) processHub() *sentry.Hub {
+	return h.hub.Clone()
 }
 
 // stream sends the line to Sentry Logs. Unlike a breadcrumb it stands on its
@@ -293,22 +328,10 @@ func (h *sentryLogHandler) WithGroup(name string) slog.Handler {
 // and code that stopped to write Error() had a reason. Sent as a message event.
 // Below Error, a line with no error is just narration and stays quiet.
 func (h *sentryLogHandler) capture(hub *sentry.Hub, r slog.Record) {
+	if !h.reportable(r) {
+		return
+	}
 	err := errorOfRecord(h.attrs, r)
-
-	switch {
-	case err == nil:
-		if r.Level < slog.LevelError {
-			return // narration, not an incident
-		}
-	case !hasStatus(err):
-		// unclassified failure: always reported, whatever the threshold says
-	case !captureStatus(err, h.minStatus):
-		return // judged a client-side failure, below the reporting threshold
-	}
-
-	if err != nil && capturedID(err) != "" {
-		return // already reported where it was built or returned
-	}
 
 	message := r.Message
 	hub.WithScope(func(scope *sentry.Scope) {
@@ -352,6 +375,28 @@ func (h *sentryLogHandler) capture(hub *sentry.Hub, r slog.Record) {
 		})
 		markCaptured(err, eventID(hub.CaptureException(err)))
 	})
+}
+
+// reportable is the rule capture's comment states, on its own: whether this
+// line is an incident nobody has reported yet. It is asked before a hub is
+// found for the line, so that the many lines that are not — every Info at
+// boot — cost nothing more than the question.
+func (h *sentryLogHandler) reportable(r slog.Record) bool {
+	err := errorOfRecord(h.attrs, r)
+
+	switch {
+	case err == nil:
+		if r.Level < slog.LevelError {
+			return false // narration, not an incident
+		}
+	case !hasStatus(err):
+		// unclassified failure: always reported, whatever the threshold says
+	case !captureStatus(err, h.minStatus):
+		return false // judged a client-side failure, below the reporting threshold
+	}
+
+	// already reported where it was built or returned
+	return err == nil || capturedID(err) == ""
 }
 
 // recordLevel is the severity Sentry shows. An explicit Error() outranks what the

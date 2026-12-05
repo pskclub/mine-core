@@ -37,7 +37,13 @@ func instrumentRequester(r IRequester, tracker ISentry) {
 		if parent == nil {
 			return nil
 		}
-		span := parent.StartChild("http.client", sentry.WithDescription(req.Method+" "+scrubURL(req.URL)))
+		// StartSpan on the request's own context, not parent.StartChild: a
+		// child opened from the parent span lives on the context the parent
+		// was started on — the inbound request's — and SetContext below would
+		// then send this call on that, dropping whatever the caller put on its
+		// context since: a deadline for this one call, a value a transport
+		// reads. StartSpan finds the same parent on ctx and keeps the rest.
+		span := sentry.StartSpan(ctx, "http.client", sentry.WithDescription(req.Method+" "+scrubURL(req.URL)))
 		req.SetContext(span.Context())
 		req.SetHeader(sentry.SentryTraceHeader, span.ToSentryTrace())
 		if baggage := span.ToBaggage(); baggage != "" {

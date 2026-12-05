@@ -64,6 +64,9 @@ worker 4 ตัว, timeout 5 นาที, ไม่ retry, ไม่เก็�
 เปลี่ยนเมื่อขึ้น production คือ[เปลี่ยน backend เป็น SQL](./jobs-store.md) ซึ่งเป็นการ
 เพิ่ม option สองบรรทัด
 
+`Trigger` ใน `core.DBTransaction` จะรอ commit ก่อนส่ง run เข้า queue ถ้า rollback job ไม่ถูกรัน
+ดู[Context transactions: JobRunner ใน transaction](./database-context-transactions.md#jobrunner-ใน-transaction)
+
 ## Jobs หรือเครื่องมืออื่น
 
 | อยากได้ | ใช้ |

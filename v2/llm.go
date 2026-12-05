@@ -755,7 +755,9 @@ func instrumentLLM(l ILLM, log ILogger, env IENV) ILLM {
 		// blameApp: the generation is logged from inside the wrapper, on the
 		// goroutine of the handler or job that asked for it — that call is the
 		// useful frame, llm.go is not
-		log:           blameApp(log),
+		// uncaptured: the line below is about an error on its way back to the
+		// caller, who reports it with the request it belongs to
+		log:           uncaptured(blameApp(log)),
 		level:         llmLogLevelFrom(env),
 		slow:          slow,
 		logPrompt:     logPrompt,

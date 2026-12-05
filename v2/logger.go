@@ -408,6 +408,11 @@ func (g *logger) withContext(ctx context.Context) ILogger {
 	if rid, ok := ctx.Value(requestIDKey).(string); ok && rid != "" {
 		attrs = append(attrs, slog.String("request_id", rid))
 	}
+	// for a context minted from a transaction's ctx (jobstore does), whose Log()
+	// is not the transaction's own
+	if f := frameFrom(ctx); f != nil {
+		attrs = append(attrs, slog.String("tx_id", f.tx.id))
+	}
 	attrs = append(attrs, traceAttrs(ctx)...)
 	if len(attrs) == 0 {
 		return out
