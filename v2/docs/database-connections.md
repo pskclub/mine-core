@@ -194,11 +194,15 @@ hand-built connection has whatever you configured on it and nothing more.
 
 ## Tracing queries
 
-Query spans and `db.*` breadcrumbs in Sentry are opt-in, on any connection:
+Query spans and `db.*` breadcrumbs in Sentry are on for every connection handed
+to `NewApp` when Sentry is configured. Call `InstrumentGorm` yourself only to
+choose the options — on any connection, before or after `NewApp`:
 
 ```go
-_ = core.InstrumentGorm(db)
+_ = core.InstrumentGorm(db, core.SentryGormOptions{ExcludeSQL: true})
 app, _ := core.NewApp(env, core.WithSQL("default", db))
 ```
+
+`core.WithoutSQLBreadcrumbs()` turns it off for the whole App.
 
 See [Sentry](./sentry.md) for what it records and how to tune it.

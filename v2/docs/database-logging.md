@@ -71,7 +71,12 @@ APP_DB_LOG_LEVEL=warn
 Log บอกว่า query ไหนช้า แต่ไม่ได้บอกว่ามันช้า *ตรงไหนของ request* — อันนั้นคือ span:
 
 ```go
+// NewApp ทำให้เองเมื่อเปิด Sentry — เรียกเองเฉพาะเมื่ออยากปรับ option
 _ = core.InstrumentGorm(db)   // query กลายเป็น span + breadcrumb ใน Sentry
 ```
+
+บรรทัด `query failed` ของ logger นี้ **ไม่ถึง Sentry** และไม่ควรถึง: มันพก statement
+ที่แทนค่าจริงลงไปแล้ว สิ่งที่ขึ้นไปบน issue คือ breadcrumb ของ `InstrumentGorm` ซึ่งเป็น
+statement แบบ placeholder
 
 ดู [Sentry](./sentry.md) สำหรับสิ่งที่มันบันทึกและวิธีปรับ

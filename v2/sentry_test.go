@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -519,7 +520,143 @@ func TestSentry_logsWithoutAContextStillStream(t *testing.T) {
 	assert.Equal(t, "scheduler could not start", l.Body)
 	// the code is what you filter an issue's logs by
 	assert.Equal(t, "SCHED_DOWN", l.Attributes["error.code"].AsString())
-	assert.Equal(t, 0, rec.Len(), "no hub, no event — the stream is the only report")
+	// and it is an incident like any other Error line with a 5xx on it: the
+	// rule that decides that says nothing about where the line was written
+	require.Equal(t, 1, rec.Len(), "a failure logged outside a request is still reported")
+	assert.Equal(t, "SCHED_DOWN", eventCode(rec.Last()))
+}
+
+// The rule for what a log line reports is one rule. It used to hold only on a
+// context that carried a hub — a request's, a run's — so the lines a process
+// writes for itself were lines and nothing more, whatever they said: a worker
+// that could not arm its scheduler logged an Error with the error attached,
+// exited, and Sentry never heard that no job was running.
+func TestSentry_processLoggerReportsLikeARequestsLogger(t *testing.T) {
+	app, rec := newSentryApp(t, nil)
+
+	app.Log().Info("booting", "role", "worker")
+	app.Log().Warn("cache is cold")
+	app.Log().Error("rejected", "err", New(http.StatusConflict, "BUSY", "busy"))
+	assert.Equal(t, 0, rec.Len(), "narration, and a failure judged a caller's, stay lines")
+
+	app.Log().Error("scheduler", "err", errors.New("admin_jobs: relation does not exist"))
+	require.Equal(t, 1, rec.Len(), "an unclassified failure is always reported")
+	assert.Equal(t, "scheduler", rec.Last().Message)
+
+	app.Log().Error("worker has no queue to read")
+	assert.Equal(t, 2, rec.Len(), "an Error line with nothing attached is a message event")
+
+	// a context built to outlive a request is the same case: no hub on it
+	detached := app.NewContext(context.Background(), ModeCron)
+	detached.Log().Warn("settle failed", "err", errors.New("connection reset"))
+	assert.Equal(t, 3, rec.Len())
+}
+
+// Each line outside a request is reported on a copy of the process hub, so
+// nothing one goroutine reports is left on the scope the next one reports
+// with — which a shared hub's push and pop would not guarantee.
+func TestSentry_processLoggerLeavesNothingOnTheSharedHub(t *testing.T) {
+	app, rec := newSentryApp(t, nil)
+
+	var wg sync.WaitGroup
+	for i := range 20 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			app.Log().With("worker", i).Error("lost its lock", "err", errors.New("lock expired"))
+		}()
+	}
+	wg.Wait()
+
+	require.Equal(t, 20, rec.Len())
+	for _, ev := range rec.Errors() {
+		assert.Empty(t, ev.Breadcrumbs, "no line of another goroutine rides along")
+	}
+}
+
+// A run that failed is reported by the runner, with the run's scope. The
+// runner's own line about it — written on the process logger, which reports
+// what it is handed — must not make that two issues, and a retry that is not
+// to be reported must not be reported by its log line instead.
+func TestSentry_runnerLinesDoNotReportTheRunTwice(t *testing.T) {
+	app, rec := newSentryApp(t, nil)
+	reg := NewJobRegistry()
+	require.NoError(t, reg.Register(JobDef{Name: "plain", MaxAttempts: 2,
+		Backoff: func(int) time.Duration { return time.Millisecond }},
+		func(c ICronjobContext) error { return errors.New("driver said no") }))
+
+	runner := NewJobRunner(app, reg)
+	runner.Start()
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = runner.Stop(ctx)
+	}()
+
+	run, err := runner.TriggerAndWait(context.Background(), "plain", nil)
+	require.NoError(t, err)
+	require.Equal(t, RunFailed, run.Status)
+
+	require.Equal(t, 1, rec.Len(), "two attempts and two log lines, one incident")
+	assert.Equal(t, run.ID, rec.Last().Tags["run_id"], "and it is the one that knows the run")
+}
+
+// A request that ends in a 409 told its caller so. A run has no caller: one
+// that failed on a 409 is as failed as one that failed on a 500, and under
+// the status rule it was a run nobody heard about.
+func TestSentry_aFailedRunIsReportedWhateverItsStatus(t *testing.T) {
+	for _, status := range []int{http.StatusBadRequest, http.StatusNotFound, http.StatusConflict, http.StatusTooManyRequests} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			app, rec := newSentryApp(t, nil)
+			reg := NewJobRegistry()
+			require.NoError(t, reg.Register(JobDef{Name: "import"},
+				func(c ICronjobContext) error {
+					return c.NewError(errors.New("upstream said no"), New(status, "UPSTREAM_REFUSED", "refused"))
+				}))
+
+			runner := NewJobRunner(app, reg)
+			runner.Start()
+			defer func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				_ = runner.Stop(ctx)
+			}()
+
+			run, err := runner.TriggerAndWait(context.Background(), "import", nil)
+			require.NoError(t, err)
+			require.Equal(t, RunFailed, run.Status)
+
+			require.Equal(t, 1, rec.Len())
+			ev := rec.Last()
+			assert.Equal(t, LevelError, ev.Level, "a failed run is an error, not a warning about a 4xx")
+			// the code, and under it what the upstream actually said
+			assert.Equal(t, []string{"job", "import", "UPSTREAM_REFUSED", "upstream said no"}, ev.Fingerprint)
+			assert.Equal(t, "import", ev.Tags["job"])
+		})
+	}
+}
+
+// A cancellation is not a failure, at any status.
+func TestSentry_aCanceledRunIsNotReported(t *testing.T) {
+	app, rec := newSentryApp(t, nil)
+	reg := NewJobRegistry()
+	require.NoError(t, reg.Register(JobDef{Name: "stopped"},
+		func(c ICronjobContext) error {
+			return c.NewError(context.Canceled, New(http.StatusConflict, "JOB_CANCELLED", "cancelled"))
+		}))
+
+	runner := NewJobRunner(app, reg)
+	runner.Start()
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = runner.Stop(ctx)
+	}()
+
+	run, err := runner.TriggerAndWait(context.Background(), "stopped", nil)
+	require.NoError(t, err)
+	require.Equal(t, RunCanceled, run.Status)
+	assert.Equal(t, 0, rec.Len())
 }
 
 func TestSentry_streamedLogsCarryRequestAndTrace(t *testing.T) {
@@ -1128,4 +1265,235 @@ func TestSentry_logsAndMetricsStayOffUnlessEnabled(t *testing.T) {
 				"metrics were not enabled, and the SDK no longer has a switch of its own to stop them")
 		})
 	}
+}
+
+// A write that failed is on the issue that reports it — the statement, with
+// its placeholders — without the service having asked for it. It used to be
+// opt-in, and the SQL logger's own "query failed" line is no substitute: it is
+// written by a logger built before there is an App, so it never reaches
+// Sentry, and it must not, because it carries the row's values.
+func TestSentry_aFailedStatementIsOnTheIssueWithoutOptingIn(t *testing.T) {
+	ienv := mustEnv(t, map[string]string{"ENV": "test"})
+	tracker, rec, serr := NewRecordingSentry(ienv)
+	require.NoError(t, serr)
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	app, aerr := NewApp(ienv, WithSentry(tracker), WithSQL("default", db))
+	require.NoError(t, aerr)
+
+	ctx := app.NewContext(sentry.SetHubOnContext(context.Background(), app.Sentry().Hub().Clone()))
+	werr := ctx.DB().Exec("INSERT INTO certificates (holder) VALUES (?)", "สมชาย ใจดี").Error
+	require.Error(t, werr, "no such table")
+	// the failure is dealt with where it happened — settled into a queue, say —
+	// and said by a line rather than returned
+	ctx.Log().Warn("apply failed", "err", werr)
+
+	require.Equal(t, 1, rec.Len())
+	var crumb *sentry.Breadcrumb
+	for _, b := range rec.Last().Breadcrumbs {
+		if b.Category == "db.raw" {
+			crumb = b
+		}
+	}
+	require.NotNil(t, crumb, "the statement that failed rides on the issue")
+	assert.Contains(t, crumb.Message, "INSERT INTO certificates")
+	assert.NotContains(t, crumb.Message, "สมชาย", "placeholders, never the row's values")
+	assert.Equal(t, LevelError, crumb.Level)
+}
+
+func TestSentry_sqlInstrumentationIsTheOwnersToChoose(t *testing.T) {
+	open := func(t *testing.T) *gorm.DB {
+		t.Helper()
+		db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+		require.NoError(t, err)
+		return db
+	}
+	recording := func(t *testing.T) (IENV, ISentry, *SentryRecorder) {
+		t.Helper()
+		ienv := mustEnv(t, map[string]string{"ENV": "test"})
+		tracker, rec, err := NewRecordingSentry(ienv)
+		require.NoError(t, err)
+		return ienv, tracker, rec
+	}
+	t.Run("not without Sentry", func(t *testing.T) {
+		db := open(t)
+		_, err := NewApp(mustEnv(t, map[string]string{"ENV": "test"}), WithSQL("default", db))
+		require.NoError(t, err)
+		assert.False(t, gormInstrumented(db), "no DSN, nothing to leave a breadcrumb on")
+	})
+
+	t.Run("not when declined", func(t *testing.T) {
+		db := open(t)
+		ienv, tracker, _ := recording(t)
+		_, err := NewApp(ienv, WithSentry(tracker), WithSQL("default", db), WithoutSQLBreadcrumbs())
+		require.NoError(t, err)
+		assert.False(t, gormInstrumented(db))
+	})
+
+	t.Run("options set before NewApp are kept", func(t *testing.T) {
+		db := open(t)
+		require.Nil(t, InstrumentGorm(db, SentryGormOptions{ExcludeSQL: true}))
+		ienv, tracker, rec := recording(t)
+		app, err := NewApp(ienv, WithSentry(tracker), WithSQL("default", db))
+		require.NoError(t, err)
+
+		ctx := app.NewContext(sentry.SetHubOnContext(context.Background(), app.Sentry().Hub().Clone()))
+		werr := ctx.DB().Exec("INSERT INTO secrets (v) VALUES (?)", 1).Error
+		require.Error(t, werr)
+		ctx.Log().Warn("apply failed", "err", werr)
+
+		require.Equal(t, 1, rec.Len())
+		for _, b := range rec.Last().Breadcrumbs {
+			assert.NotContains(t, b.Message, "INSERT INTO secrets", "ExcludeSQL was the owner's choice and NewApp must not undo it")
+		}
+	})
+
+	t.Run("options set after NewApp replace the defaults", func(t *testing.T) {
+		db := open(t)
+		ienv, tracker, rec := recording(t)
+		app, err := NewApp(ienv, WithSentry(tracker), WithSQL("default", db))
+		require.NoError(t, err)
+		require.Nil(t, InstrumentGorm(db, SentryGormOptions{ExcludeSQL: true}))
+
+		ctx := app.NewContext(sentry.SetHubOnContext(context.Background(), app.Sentry().Hub().Clone()))
+		werr := ctx.DB().Exec("INSERT INTO secrets (v) VALUES (?)", 1).Error
+		require.Error(t, werr)
+		ctx.Log().Warn("apply failed", "err", werr)
+
+		require.Equal(t, 1, rec.Len())
+		crumbs := 0
+		for _, b := range rec.Last().Breadcrumbs {
+			if b.Category == "db.raw" {
+				crumbs++
+				assert.Equal(t, "raw", b.Message)
+			}
+		}
+		assert.Equal(t, 1, crumbs, "one breadcrumb per statement, not one per registration")
+	})
+}
+
+// With tracing on, an outgoing call gets a child span — and the span must be a
+// child of the context the caller made the call on, not of the transaction's.
+// It used to be opened from the parent span, whose context is the one the
+// transaction was started on: the request was then sent on that, and whatever
+// the caller had put on its own context since — a deadline for this one call,
+// a proxy choice — was dropped without a word. A data-platform importer's
+// proxy rotation was off in every environment with tracing enabled that way.
+func TestSentry_outgoingCallKeepsItsCallersContext(t *testing.T) {
+	app, _ := newSentryApp(t, map[string]string{"SENTRY_ENABLE_TRACING": "true"})
+	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-time.After(3 * time.Second):
+		case <-r.Context().Done():
+		}
+	}))
+	defer slow.Close()
+
+	type ctxKey struct{}
+	var (
+		took    time.Duration
+		callErr IError
+		seen    any
+	)
+	e := NewHTTPServer(app, nil)
+	e.GET("/call", func(c IHTTPContext) error {
+		ctx, cancel := context.WithTimeout(context.WithValue(c, ctxKey{}, "slot-2"), 100*time.Millisecond)
+		defer cancel()
+
+		r := Requester(ctx)
+		req := r.R()
+		started := time.Now()
+		_, callErr = r.Send(req, http.MethodGet, slow.URL)
+		took = time.Since(started)
+		seen = req.Context().Value(ctxKey{})
+		return c.JSON(http.StatusOK, map[string]string{})
+	})
+
+	rr := httptest.NewRecorder()
+	e.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/call", nil))
+	require.Equal(t, http.StatusOK, rr.Code)
+
+	require.NotNil(t, callErr, "the caller gave this call 100ms")
+	assert.Less(t, took, 2*time.Second, "and the deadline it set is the one the request was sent with")
+	assert.Equal(t, "slot-2", seen, "along with every value it put on the context")
+}
+
+// One broken job is one issue — but a job that breaks in a second way is a
+// second issue. Grouped by job and code alone, every failure nobody had given
+// a code of its own shared INTERNAL_SERVER_ERROR, so the new failure was filed
+// under the old one's issue, and if that one had been archived, under nothing.
+func TestSentry_aJobsFailuresAreGroupedByWhatWentWrong(t *testing.T) {
+	fail := func(t *testing.T, err func(c ICronjobContext) error) []string {
+		t.Helper()
+		app, rec := newSentryApp(t, nil)
+		reg := NewJobRegistry()
+		require.NoError(t, reg.Register(JobDef{Name: "drain"}, err))
+		runner := NewJobRunner(app, reg)
+		runner.Start()
+		defer func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = runner.Stop(ctx)
+		}()
+		run, rerr := runner.TriggerAndWait(context.Background(), "drain", nil)
+		require.NoError(t, rerr)
+		require.Equal(t, RunFailed, run.Status)
+		require.Equal(t, 1, rec.Len())
+		return rec.Last().Fingerprint
+	}
+
+	duplicate17 := fail(t, func(ICronjobContext) error {
+		return errors.New("ERROR: duplicate key value violates unique constraint \"certs\" (17, 2569) (SQLSTATE 23505)")
+	})
+	duplicate18 := fail(t, func(ICronjobContext) error {
+		return errors.New("ERROR: duplicate key value violates unique constraint \"certs\" (18, 2570) (SQLSTATE 23505)")
+	})
+	refused := fail(t, func(ICronjobContext) error { return errors.New("dial tcp: connection refused") })
+	assert.Equal(t, duplicate17, duplicate18, "the same broken write on two rows is one issue")
+	assert.NotEqual(t, duplicate17, refused, "a different failure of the same job is another")
+
+	// A code put around somebody else's error is where the failure was caught,
+	// not what it was: two upstream refusals under one code are two issues.
+	// (Built at 500 with ctx.NewError, an error is reported where it is built,
+	// under Sentry's own grouping by stack — this is the rest.)
+	busy := New(http.StatusConflict, "UPSTREAM_BUSY", "busy")
+	wrapped := fail(t, func(c ICronjobContext) error { return c.NewError(errors.New("lease held by another reader"), busy) })
+	wrappedOther := fail(t, func(c ICronjobContext) error { return c.NewError(errors.New("session expired"), busy) })
+	assert.Equal(t, []string{"job", "drain", "UPSTREAM_BUSY", "lease held by another reader"}, wrapped)
+	assert.NotEqual(t, wrapped, wrappedOther)
+
+	// A code that is the failure needs nothing under it.
+	coded := fail(t, func(ICronjobContext) error { return New(http.StatusBadGateway, "REGISTER_BLOCKED", "blocked") })
+	assert.Equal(t, []string{"job", "drain", "REGISTER_BLOCKED"}, coded)
+}
+
+// Rows() and Row() run through a processor of their own, which the
+// instrumentation did not cover: a statement run that way and failed was on
+// no issue.
+func TestSentry_aStatementRunWithRowsLeavesItsBreadcrumb(t *testing.T) {
+	ienv := mustEnv(t, map[string]string{"ENV": "test"})
+	tracker, rec, serr := NewRecordingSentry(ienv)
+	require.NoError(t, serr)
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	app, aerr := NewApp(ienv, WithSentry(tracker), WithSQL("default", db))
+	require.NoError(t, aerr)
+
+	ctx := app.NewContext(sentry.SetHubOnContext(context.Background(), app.Sentry().Hub().Clone()))
+	rows, rerr := ctx.DB().Raw("SELECT holder FROM certificates WHERE year = ?", 2569).Rows()
+	if rows != nil {
+		_ = rows.Close()
+	}
+	require.Error(t, rerr, "no such table")
+	ctx.Log().Warn("export failed", "err", rerr)
+
+	require.Equal(t, 1, rec.Len())
+	found := false
+	for _, b := range rec.Last().Breadcrumbs {
+		if b.Category == "db.row" {
+			found = true
+			assert.Contains(t, b.Message, "SELECT holder FROM certificates")
+		}
+	}
+	assert.True(t, found, "the statement that failed rides on the issue")
 }

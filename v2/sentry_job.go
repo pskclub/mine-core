@@ -2,6 +2,8 @@ package core
 
 import (
 	"context"
+	"errors"
+	"regexp"
 	"time"
 )
 
@@ -131,6 +133,17 @@ func (t *jobTrace) finish(status RunStatus, err error) {
 // captureJobFailure reports a failed run. Retries are silent by default — an
 // incident is a job that ran out of attempts, not a blip that recovered — but
 // SentryOptions.CaptureRetries reports every attempt when you need to see them.
+//
+// The status the error carries is not asked. SENTRY_MIN_STATUS draws the line
+// between a caller's mistake and ours, and that line needs a caller: a request
+// that ends in a 404 or a 409 told somebody so. A run has nobody to tell. One
+// that failed on a 409 from an upstream, or a 429 from a model, is exactly as
+// failed as one that failed on a 500 — its row says `failed` either way — and
+// under the status rule it was a run nobody heard about, which for a service
+// whose every layer returns an IError was most of the runs that fail. So a run
+// that fails is an incident, at error level, whatever it failed with.
+// SENTRY_IGNORE_ERRORS is still how a failure that is not worth an issue is
+// turned away.
 func (t *jobTrace) captureJobFailure(run *JobRun, err error, final bool) {
 	if t == nil || err == nil {
 		return
@@ -139,10 +152,10 @@ func (t *jobTrace) captureJobFailure(run *JobRun, err error, final bool) {
 	if !final && !cfg.captureRetries {
 		return
 	}
-	if !captureStatus(err, cfg.minStatus) {
-		return
-	}
 	opts := []CaptureOption{
+		// not levelForError: that reads a 4xx as a warning, which is the
+		// request's reading of it
+		CaptureLevel(LevelError),
 		CaptureTag("job", run.JobName),
 		CaptureTag("job.final", boolTag(final)),
 		CaptureExtra("run", map[string]any{
@@ -153,8 +166,9 @@ func (t *jobTrace) captureJobFailure(run *JobRun, err error, final bool) {
 			"progress":     run.Progress,
 		}),
 		// group by job + code: one broken job is one issue, however many runs
-		// it fails on
-		CaptureFingerprint("job", run.JobName, errorCodeOf(err)),
+		// it fails on — and by what went wrong underneath, when the code does
+		// not say (see jobFingerprint)
+		CaptureFingerprint(jobFingerprint(run.JobName, err)...),
 	}
 	if run.Error != nil && len(run.Error.Tail) > 0 {
 		opts = append(opts, CaptureExtra("log_tail", run.Error.Tail))
@@ -163,6 +177,54 @@ func (t *jobTrace) captureJobFailure(run *JobRun, err error, final bool) {
 		return // already reported where it was built
 	}
 	t.tracker.CaptureError(err, opts...)
+}
+
+// jobFingerprint is how a job's failures are grouped into issues.
+//
+// Job and code, so that one broken job is one issue however many runs it
+// fails on. That is enough when the code is the failure: REPORT_FAILED says
+// what happened. It is not when the code is only where the failure was
+// caught — a driver's error, a library's, a panic — because every such
+// failure of a job then carries the same code, INTERNAL_SERVER_ERROR or
+// whichever one the service wraps its database errors in, and a job that
+// broke in a new way on Tuesday was filed under the issue for the way it
+// broke in March. An issue somebody had archived swallowed the new failure
+// whole.
+//
+// So when the error rests on a cause that is not an IError — nobody's
+// judgement, just what the driver said — the cause's kind is part of the
+// fingerprint: its message with what varies from run to run (ids, numbers)
+// taken out, so "duplicate key … (17, 2569)" and "… (18, 2569)" stay one
+// issue and "connection refused" is another.
+func jobFingerprint(job string, err error) []string {
+	fp := []string{"job", job, errorCodeOf(err)}
+	if root := RootCause(err); root != nil {
+		var judged IError
+		if !errors.As(root, &judged) {
+			fp = append(fp, errorKind(root))
+		}
+	}
+	return fp
+}
+
+var (
+	errorKindIDs    = regexp.MustCompile(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`)
+	errorKindDigits = regexp.MustCompile(`[0-9]+`)
+)
+
+// errorKindMax bounds the part of a message that decides its kind. Past it a
+// message is usually quoting its input, which is the part that varies.
+const errorKindMax = 120
+
+// errorKind is an error's message with the parts that differ between two
+// occurrences of the same failure removed.
+func errorKind(err error) string {
+	text := errorKindIDs.ReplaceAllString(err.Error(), "<id>")
+	text = errorKindDigits.ReplaceAllString(text, "N")
+	if r := []rune(text); len(r) > errorKindMax {
+		text = string(r[:errorKindMax])
+	}
+	return text
 }
 
 func errorCodeOf(err error) string {

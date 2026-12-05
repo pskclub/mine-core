@@ -264,7 +264,8 @@ func (sc *Scheduler) enqueue(name string) {
 		By:      "scheduler",
 	})
 	if err != nil {
-		sc.app.Log().Error("scheduler: cannot enqueue run", "job", name, "err", err)
+		// uncaptured: reported just below, under a fingerprint of its own
+		uncaptured(sc.app.Log()).Error("scheduler: cannot enqueue run", "job", name, "err", err)
 		// a tick that never became a run is invisible everywhere else — the run
 		// it would have created does not exist to carry the failure
 		sc.app.Sentry().CaptureError(err,

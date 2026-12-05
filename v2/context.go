@@ -100,6 +100,10 @@ type App struct {
 	// logTaps observe every line the logger writes. See WithLogTap.
 	logTaps []LogTapFunc
 
+	// sqlBare keeps NewApp from instrumenting the SQL connections. See
+	// WithoutSQLBreadcrumbs.
+	sqlBare bool
+
 	// subs are the background readers this App handed out — pub/sub subscribers
 	// and message-queue consumers. Shutdown stops them before it closes the
 	// connections they are reading from.
@@ -123,6 +127,13 @@ func WithLogger(l ILogger) Option { return func(a *App) { a.log = l } }
 func WithSQL(name string, db *gorm.DB) Option {
 	return func(a *App) { a.dbs[name] = db }
 }
+
+// WithoutSQLBreadcrumbs leaves the SQL connections uninstrumented: NewApp
+// otherwise gives each one InstrumentGorm's defaults when Sentry is
+// configured. For a service whose statements must not leave the process even
+// as placeholders, and which does not want to say so per connection with
+// SentryGormOptions.ExcludeSQL.
+func WithoutSQLBreadcrumbs() Option { return func(a *App) { a.sqlBare = true } }
 
 // WithCache registers a cache under name ("default" for the primary).
 func WithCache(name string, c ICache) Option {
@@ -211,6 +222,13 @@ func NewApp(env IENV, opts ...Option) (*App, IError) {
 		// an event, and every line reaches Sentry Logs when that is enabled — so
 		// application code never has to call the tracker by hand
 		a.log = withSentryLogging(a.log, a.sentry)
+		// and a statement that failed or was slow leaves its own breadcrumb on
+		// the request or run that issued it, for the same reason
+		if !a.sqlBare {
+			if err := instrumentSQL(a.dbs); err != nil {
+				return nil, err
+			}
+		}
 	}
 	// outermost, so a tap sees the line whether or not Sentry is configured and
 	// exactly as it was written — before any handler has had a chance to drop it
@@ -545,6 +563,14 @@ func (c *coreContext) Meter() IMeter { return c.app.Sentry().WithContext(c).Mete
 func (c *coreContext) DB() *gorm.DB { return c.DBS(defaultConn) }
 
 func (c *coreContext) DBS(name string) *gorm.DB {
+	// a context minted from a DBTransaction closure's ctx — app.NewContext(ctx)
+	// inside jobstore — must join that transaction; checking only txContext
+	// would leave it writing beside the transaction on its own connection
+	if name == defaultConn {
+		if f := frameFrom(c.Context); f != nil && f.tx.app == c.app {
+			return f.tx.handle(c.Context)
+		}
+	}
 	db, ok := c.app.dbs[name]
 	if !ok || db == nil {
 		return nil

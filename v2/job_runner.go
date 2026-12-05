@@ -188,11 +188,56 @@ func (r *JobRunner) nextRunFn() func(job string) (time.Time, bool) {
 // enqueue makes a run available. When the queue is the store (the run's row is
 // the queue), writing the run has already done it — enqueueing again could
 // resurrect a run another worker has just claimed and execute it twice.
+//
+// Inside a DB transaction the caller may still roll back, and a worker that had
+// already picked the run up would execute work that never happened: the
+// enqueue waits for the commit instead.
+// It is checked here rather than in Trigger so every path that creates a run
+// from the caller's ctx (Trigger, Replay) is covered; worker-driven requeues
+// start from context.Background and never carry a transaction.
 func (r *JobRunner) enqueue(ctx context.Context, run *JobRun) IError {
 	if r.queueSharesStore {
 		return nil
 	}
+	// the error has nowhere to go after commit, so it is logged; a dropped
+	// callback (rolled-back savepoint, ended transaction) also lands here as true
+	if deferAfterCommit(ctx, func(c IContext) {
+		if err := r.queue.Enqueue(c, run); err != nil {
+			c.Log().Error("job enqueue after commit failed", "run_id", run.ID, "err", err)
+		}
+	}, func(c IContext) { r.cancelNeverEnqueued(c, run) }) {
+		return nil
+	}
 	return r.queue.Enqueue(ctx, run)
+}
+
+// cancelNeverEnqueued finishes a run whose deferred enqueue was dropped. When
+// the store writes inside the transaction the row went with the rollback and is
+// simply not found. A store outside it (the memory store, a SQL store on
+// another connection) has already committed the row, which would otherwise sit
+// as queued with nothing in the queue behind it: never executed, and handed by
+// FindActive to every later trigger with the same IdemKey. Asking the store
+// rather than having it declare whether it joins the transaction keeps this
+// right for stores written outside this module.
+func (r *JobRunner) cancelNeverEnqueued(c IContext, run *JobRun) {
+	cur, err := r.store.Get(c, run.ID)
+	if err != nil {
+		if err.GetStatus() != http.StatusNotFound {
+			c.Log().Error("job runner: cannot finish run whose transaction rolled back", "run_id", run.ID, "err", err)
+		}
+		return
+	}
+	if cur.Status != RunQueued {
+		return
+	}
+	now := time.Now()
+	cur.Status, cur.FinishedAt, cur.UpdatedAt = RunCanceled, &now, now
+	cur.CancelReason = "the DB transaction that triggered the run did not commit"
+	if err := r.store.Update(c, cur); err != nil {
+		c.Log().Error("job runner: cannot finish run whose transaction rolled back", "run_id", run.ID, "err", err)
+		return
+	}
+	c.Log().Warn("job run canceled: its DB transaction did not commit and the store kept the row", "run_id", run.ID, "job", run.JobName)
 }
 
 // Registry returns the registry the runner executes.
@@ -442,6 +487,12 @@ func (r *JobRunner) Trigger(ctx context.Context, name string, params any, opts .
 // TriggerAndWait triggers a run and waits for it to finish, for the callers who
 // need the outcome (an admin clicking "run now" and watching).
 func (r *JobRunner) TriggerAndWait(ctx context.Context, name string, params any, opts ...TriggerOptions) (*JobRun, IError) {
+	// the run only becomes visible to a worker after commit, which cannot come
+	// while this call blocks the closure: waiting would hang until ctx times out
+	if f := frameFrom(ctx); f != nil && f.tx.app == appFrom(ctx) {
+		return nil, New(http.StatusInternalServerError, "JOB_WAIT_IN_TRANSACTION",
+			"TriggerAndWait cannot run inside a DB transaction: the run is not visible until commit")
+	}
 	run, err := r.Trigger(ctx, name, params, opts...)
 	if err != nil {
 		return nil, err
@@ -908,7 +959,9 @@ func (r *JobRunner) finish(ctx context.Context, run *JobRun, jc *jobContext, err
 		if uerr := r.store.Update(ctx, run); uerr != nil {
 			r.app.Log().Error("job runner: cannot record retry", "run_id", run.ID, "err", uerr)
 		}
-		r.app.Log().Warn("job run failed, retrying",
+		// uncaptured: whether a retry is reported is captureJobFailure's
+		// decision, one line down, and by default it is not
+		uncaptured(r.app.Log()).Warn("job run failed, retrying",
 			"job", run.JobName, "run_id", run.ID, "attempt", run.Attempt, "in", delay, "err", err)
 		trace.captureJobFailure(run, err, false)
 		trace.finish(RunFailed, err)
@@ -923,7 +976,8 @@ func (r *JobRunner) finish(ctx context.Context, run *JobRun, jc *jobContext, err
 	default:
 		run.Status, run.FinishedAt = RunFailed, &now
 		run.Error = r.runError(err, sink)
-		r.app.Log().Error("job run failed",
+		// uncaptured: the run is reported below, with the run's own scope
+		uncaptured(r.app.Log()).Error("job run failed",
 			"job", run.JobName, "run_id", run.ID, "attempt", run.Attempt, "err", err)
 		trace.captureJobFailure(run, err, true)
 		trace.finish(RunFailed, err)
