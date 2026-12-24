@@ -221,13 +221,20 @@ func (l *redisLimiter) Acquire(ctx context.Context, key string, limit int) (func
 		return nil, false
 	}
 
-	stop := make(chan struct{})
-	go l.heartbeat(k, key, token, stop)
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		l.heartbeat(k, key, token, stop)
+	}()
 
 	var once sync.Once
 	return func() {
 		once.Do(func() {
 			close(stop)
+			// wait for a renewal already on its way: it adds the member back when
+			// it finds none, so landing after the ZREM it would hold the slot of
+			// a finished run for a whole lease. limiterOpTimeout bounds the wait.
+			<-stopped
 			rctx, cancel := context.WithTimeout(context.Background(), limiterOpTimeout)
 			defer cancel()
 			if err := l.rdb.ZRem(rctx, k, token).Err(); err != nil {

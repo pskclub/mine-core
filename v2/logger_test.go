@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path"
 	"runtime"
 	"runtime/debug"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -214,12 +216,27 @@ func TestShortSource(t *testing.T) {
 }
 
 // mustEnv builds an IENV from a map of APP_-less keys for tests.
+//
+// It starts from no APP_* at all: `make test-integration` exports the services'
+// settings, and a test about a missing one must not pick them up.
 func mustEnv(t *testing.T, kv map[string]string) IENV {
 	t.Helper()
+	clearAppEnv(t)
 	for k, v := range kv {
 		t.Setenv("APP_"+k, v)
 	}
 	e, err := NewEnvPath(t.TempDir())
 	require.NoError(t, err)
 	return e
+}
+
+// clearAppEnv unsets every APP_* variable for the length of the test.
+func clearAppEnv(t *testing.T) {
+	t.Helper()
+	for _, kv := range os.Environ() {
+		if name, _, _ := strings.Cut(kv, "="); strings.HasPrefix(name, "APP_") {
+			t.Setenv(name, "") // registers the restore
+			require.NoError(t, os.Unsetenv(name))
+		}
+	}
 }

@@ -31,11 +31,11 @@ import (
 //	APP_DB_MONGO_REPLICA_NAME=rs0 ... make test-integration
 
 type mongoUser struct {
-	ID     string `bson:"_id,omitempty"`
-	Name   string `bson:"name"`
-	Email  string `bson:"email"`
-	Age    int    `bson:"age"`
-	Status string `bson:"status"`
+	ID     bson.ObjectID `bson:"_id,omitempty"`
+	Name   string        `bson:"name"`
+	Email  string        `bson:"email"`
+	Age    int           `bson:"age"`
+	Status string        `bson:"status"`
 }
 
 func newTestMongo(t *testing.T) (IMongoDB, string) {

@@ -25,12 +25,13 @@ import (
 // person is scoped to one test run by its collection name, so a failed run
 // leaves nothing behind for the next one.
 type person struct {
-	ID     string    `bson:"_id,omitempty"`
-	Email  string    `bson:"email"`
-	Name   string    `bson:"name"`
-	Age    int       `bson:"age"`
-	Status string    `bson:"status"`
-	Joined time.Time `bson:"joined"`
+	ID        bson.ObjectID `bson:"_id,omitempty"`
+	ManagerID bson.ObjectID `bson:"manager_id,omitempty"`
+	Email     string        `bson:"email"`
+	Name      string        `bson:"name"`
+	Age       int           `bson:"age"`
+	Status    string        `bson:"status"`
+	Joined    time.Time     `bson:"joined"`
 }
 
 var personCollection = "coretest_people"
@@ -64,7 +65,7 @@ func seed(t *testing.T, repo *Repo[person], people ...person) []string {
 	ids := make([]string, 0, len(people))
 	for i := range people {
 		require.NoError(t, repo.Create(&people[i]))
-		ids = append(ids, people[i].ID)
+		ids = append(ids, people[i].ID.Hex())
 	}
 	return ids
 }
@@ -75,10 +76,9 @@ func TestRepo_createFillsTheID(t *testing.T) {
 	p := person{Email: "ann@example.com", Name: "ann"}
 	require.NoError(t, repo.Create(&p))
 
-	require.NotEmpty(t, p.ID, "Create fills the id, the way GORM fills a primary key")
-	assert.NotContains(t, p.ID, "ObjectID")
+	require.False(t, p.ID.IsZero(), "Create fills the id, the way GORM fills a primary key")
 
-	found, err := repo.ByID(p.ID).FindOne()
+	found, err := repo.ByID(p.ID.Hex()).FindOne()
 	require.NoError(t, err, "the filled id must find the document back")
 	assert.Equal(t, "ann", found.Name)
 }
@@ -262,14 +262,14 @@ func TestRepo_upsertAndSave(t *testing.T) {
 	found.Name = "renamed"
 	require.NoError(t, repo.Save(found), "Save matches on the document's own id")
 
-	again, err := repo.ByID(found.ID).FindOne()
+	again, err := repo.ByID(found.ID.Hex()).FindOne()
 	require.NoError(t, err)
 	assert.Equal(t, "renamed", again.Name)
 
 	// a document with no id yet is inserted
 	fresh := &person{Email: "fresh@example.com"}
 	require.NoError(t, repo.Save(fresh))
-	assert.NotEmpty(t, fresh.ID)
+	assert.False(t, fresh.ID.IsZero())
 }
 
 func TestRepo_delete(t *testing.T) {
@@ -304,7 +304,7 @@ func TestRepo_findOneOrCreate(t *testing.T) {
 	created, err := repo.Eq("email", "ann@example.com").
 		FindOneOrCreate(&person{Email: "ann@example.com", Name: "ann"})
 	require.NoError(t, err)
-	assert.NotEmpty(t, created.ID)
+	assert.False(t, created.ID.IsZero())
 
 	found, err := repo.Eq("email", "ann@example.com").
 		FindOneOrCreate(&person{Email: "ann@example.com", Name: "other"})
@@ -456,12 +456,10 @@ func TestPipeline_correlatedLookup(t *testing.T) {
 
 	p := person{Name: "ann", Status: "active"}
 	require.NoError(t, repo.Create(&p))
-	oid, err := core.MongoObjectID(p.ID)
-	require.NoError(t, err)
-	_, err = repo.DB().InsertMany(orders, []any{
-		bson.M{"user_id": oid, "total": 100, "status": "paid"},
-		bson.M{"user_id": oid, "total": 250, "status": "paid"},
-		bson.M{"user_id": oid, "total": 999, "status": "cancelled"},
+	_, err := repo.DB().InsertMany(orders, []any{
+		bson.M{"user_id": p.ID, "total": 100, "status": "paid"},
+		bson.M{"user_id": p.ID, "total": 250, "status": "paid"},
+		bson.M{"user_id": p.ID, "total": 999, "status": "cancelled"},
 	})
 	require.NoError(t, err)
 
@@ -499,9 +497,7 @@ func TestPipeline_lookupOneEmbedsASingleDocument(t *testing.T) {
 	without := person{Name: "bob"}
 	require.NoError(t, repo.Create(&without))
 
-	oid, err := core.MongoObjectID(withProfile.ID)
-	require.NoError(t, err)
-	_, err = repo.DB().InsertOne(profiles, bson.M{"user_id": oid, "bio": "hello"})
+	_, err := repo.DB().InsertOne(profiles, bson.M{"user_id": withProfile.ID, "bio": "hello"})
 	require.NoError(t, err)
 
 	type row struct {
@@ -582,9 +578,9 @@ func TestPipeline_graphLookupFollowsAChain(t *testing.T) {
 	repo := newTestRepo(t)
 	boss := person{Name: "boss"}
 	require.NoError(t, repo.Create(&boss))
-	lead := person{Name: "lead", Email: boss.ID}
+	lead := person{Name: "lead", ManagerID: boss.ID}
 	require.NoError(t, repo.Create(&lead))
-	dev := person{Name: "dev", Email: lead.ID}
+	dev := person{Name: "dev", ManagerID: lead.ID}
 	require.NoError(t, repo.Create(&dev))
 
 	type row struct {
@@ -596,8 +592,8 @@ func TestPipeline_graphLookupFollowsAChain(t *testing.T) {
 	}
 	rows, err := Aggregate[row](repo.Eq("name", "dev")).
 		GraphLookup(GraphLookup{
-			From: personCollection, StartWith: "email",
-			ConnectFromField: "email", ConnectToField: "_id",
+			From: personCollection, StartWith: "manager_id",
+			ConnectFromField: "manager_id", ConnectToField: "_id",
 			As: "chain", DepthField: "depth",
 		}).
 		All()

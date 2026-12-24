@@ -28,11 +28,11 @@ type profile struct {
 }
 
 type account struct {
-	ID      string   `bson:"_id,omitempty"`
-	Name    string   `bson:"name"`
-	Profile profile  `bson:"profile"`
-	Items   []item   `bson:"items"`
-	Tags    []string `bson:"tags"`
+	ID      bson.ObjectID `bson:"_id,omitempty"`
+	Name    string        `bson:"name"`
+	Profile profile       `bson:"profile"`
+	Items   []item        `bson:"items"`
+	Tags    []string      `bson:"tags"`
 }
 
 var accountCollection = "coretest_accounts"
@@ -140,51 +140,51 @@ func TestNested_updates(t *testing.T) {
 	require.NoError(t, repo.Create(&a))
 
 	// a nested $set touches only that field
-	_, err := repo.ByID(a.ID).Update("profile.city", "CNX")
+	_, err := repo.ByID(a.ID.Hex()).Update("profile.city", "CNX")
 	require.NoError(t, err)
-	got, err := repo.ByID(a.ID).FindOne()
+	got, err := repo.ByID(a.ID.Hex()).FindOne()
 	require.NoError(t, err)
 	assert.Equal(t, "CNX", got.Profile.City)
 	assert.Equal(t, 30, got.Profile.Age, "the sibling field survives")
 
 	// array filters: only the elements below the threshold
-	_, err = repo.ByID(a.ID).Updates(
+	_, err = repo.ByID(a.ID.Hex()).Updates(
 		bson.M{"items.$[low].qty": 1},
 		core.MongoUpdateOptions{ArrayFilters: []any{bson.M{"low.qty": bson.M{"$lt": 1}}}},
 	)
 	require.NoError(t, err)
-	got, err = repo.ByID(a.ID).FindOne()
+	got, err = repo.ByID(a.ID.Hex()).FindOne()
 	require.NoError(t, err)
 	assert.Equal(t, 1, got.Items[0].Qty)
 	assert.Equal(t, 5, got.Items[1].Qty, "the element above the threshold is untouched")
 
 	// the positional operator updates the element the query matched
-	_, err = repo.ByID(a.ID).ElemMatch("items", bson.M{"sku": "B-2"}).
+	_, err = repo.ByID(a.ID.Hex()).ElemMatch("items", bson.M{"sku": "B-2"}).
 		Updates(bson.M{"items.$.qty": 99})
 	require.NoError(t, err)
-	got, err = repo.ByID(a.ID).FindOne()
+	got, err = repo.ByID(a.ID.Hex()).FindOne()
 	require.NoError(t, err)
 	assert.Equal(t, 99, got.Items[1].Qty)
 
 	// whole-array operations
-	_, err = repo.ByID(a.ID).Push("items", item{SKU: "C-3", Qty: 2})
+	_, err = repo.ByID(a.ID.Hex()).Push("items", item{SKU: "C-3", Qty: 2})
 	require.NoError(t, err)
-	_, err = repo.ByID(a.ID).AddToSet("tags", "beta")
+	_, err = repo.ByID(a.ID.Hex()).AddToSet("tags", "beta")
 	require.NoError(t, err)
-	_, err = repo.ByID(a.ID).AddToSet("tags", "beta")
+	_, err = repo.ByID(a.ID.Hex()).AddToSet("tags", "beta")
 	require.NoError(t, err)
-	_, err = repo.ByID(a.ID).Unset("profile.city")
+	_, err = repo.ByID(a.ID.Hex()).Unset("profile.city")
 	require.NoError(t, err)
 
-	got, err = repo.ByID(a.ID).FindOne()
+	got, err = repo.ByID(a.ID.Hex()).FindOne()
 	require.NoError(t, err)
 	assert.Len(t, got.Items, 3)
 	assert.Equal(t, []string{"beta"}, got.Tags, "AddToSet does not duplicate")
 	assert.Empty(t, got.Profile.City, "Unset removed the nested field")
 
-	_, err = repo.ByID(a.ID).Pull("items", bson.M{"sku": "C-3"})
+	_, err = repo.ByID(a.ID.Hex()).Pull("items", bson.M{"sku": "C-3"})
 	require.NoError(t, err)
-	got, err = repo.ByID(a.ID).FindOne()
+	got, err = repo.ByID(a.ID.Hex()).FindOne()
 	require.NoError(t, err)
 	assert.Len(t, got.Items, 2)
 }
