@@ -9,7 +9,6 @@ import (
 	"time"
 
 	oracle "github.com/godoes/gorm-oracle"
-	"gorm.io/driver/mysql"
 	"gorm.io/driver/postgres"
 	"gorm.io/driver/sqlserver"
 	"gorm.io/gorm"
@@ -35,6 +34,9 @@ type dbOptions struct {
 	logLevelSet  bool
 	slowQuery    time.Duration
 	log          ILogger
+	// hideValues is nil until WithDBLogValues decides, so that DB_LOG_HIDE_VALUES
+	// applies only when the code said nothing.
+	hideValues *bool
 }
 
 // WithMaxOpenConns sets the max open connections.
@@ -61,6 +63,15 @@ func WithSlowQuery(d time.Duration) DBOption { return func(o *dbOptions) { o.slo
 
 // WithDBLogger sends SQL to a specific logger instead of one built from config.
 func WithDBLogger(l ILogger) DBOption { return func(o *dbOptions) { o.log = l } }
+
+// WithDBLogValues decides whether logged SQL shows the values bound to it,
+// overriding DB_LOG_HIDE_VALUES. The default shows them; false logs the
+// placeholders, for a connection to a database holding personal data.
+//
+//	db, _ := core.NewDatabase(env, core.WithDBLogValues(false))
+func WithDBLogValues(show bool) DBOption {
+	return func(o *dbOptions) { hide := !show; o.hideValues = &hide }
+}
 
 // NewDatabase opens a GORM connection from configuration. The driver is taken
 // from DB_DRIVER, or detected from the connection string's scheme.
@@ -89,7 +100,7 @@ func NewDatabase(env IENV, opts ...DBOption) (*gorm.DB, IError) {
 	case DriverPostgres:
 		dial = postgres.Open(dsn)
 	case DriverMySQL:
-		dial = mysql.Open(dsn)
+		dial = openMySQL(dsn)
 	case DriverSQLServer:
 		dial = sqlserver.Open(dsn)
 	case DriverOracle:
@@ -109,6 +120,16 @@ func NewDatabase(env IENV, opts ...DBOption) (*gorm.DB, IError) {
 	})
 	if openErr != nil {
 		return nil, Wrap(openErr, "database: open")
+	}
+
+	hideValues := cfg.DBLogHideValues
+	if o.hideValues != nil {
+		hideValues = *o.hideValues
+	}
+	if hideValues {
+		if hideErr := hideSQLValues(db); hideErr != nil {
+			return nil, Wrap(hideErr, "database: hide logged values")
+		}
 	}
 
 	sqlDB, handleErr := db.DB()

@@ -15,7 +15,7 @@ TEST_DATABASE_URL=postgres://... go test ./...   # postgres ของจริ�
 | ความเร็ว (ชุดเทส template) | ~0.2s | ~1.5s |
 | การแยกกัน | database ใหม่ต่อเทส | schema ใหม่ต่อเทส |
 | schema มาจาก | `AutoMigrate` (Go struct) | migration จริง |
-| partial index | ไม่มี | มี |
+| partial index | มีเฉพาะที่ประกาศใน tag ของ struct (`where:`) | มีตาม migration |
 | ชนิด UUID | ไม่มี (เก็บเป็น text) | มี |
 | `ILIKE` | ไม่มี | มี |
 | ตรวจชนิดข้อมูล | หลวม | เข้ม |
@@ -156,31 +156,44 @@ schema ที่ค้างไม่ทำให้เทสรอบหน้�
 
 `TEST_DATABASE_URL` อ่านจาก process environment ตรงๆ ผ่าน `os.Getenv`
 
-> ⚠️ **`.env` ใช้ไม่ได้** และไม่มี prefix `APP_` ใส่ใน `.env` แล้วจะไม่มี error
-> ไม่มีคำเตือน — เทสจะรันบน sqlite ต่อไปเงียบๆ
+::: warning
+**`.env` ใช้ไม่ได้** และไม่มี prefix `APP_` ใส่ใน `.env` แล้วจะไม่มี error
+ไม่มีคำเตือน — เทสจะรันบน sqlite ต่อไปเงียบๆ
+:::
 
 | ที่ | วิธี |
 |---|---|
 | Makefile | `make test-integration` ตั้งให้แล้ว |
 | shell ครั้งเดียว | `TEST_DATABASE_URL="postgres://…" go test ./...` |
-| CI | job `test:integration` ใน `.gitlab-ci.yml` |
+| CI | `env:` ของ job ใน `.github/workflows/` |
 | VS Code | `go.testEnvVars` ใน `.vscode/settings.json` |
 | GoLand | Run Configuration → Environment variables |
 
-ตัวอย่าง CI (GitLab):
+ตัวอย่าง CI (GitHub Actions):
 
 ```yaml
-test:integration:
-  services:
-    - name: postgres:17-alpine
-      alias: db
-  variables:
-    POSTGRES_DB: my_database
-    POSTGRES_USER: my_user
-    POSTGRES_PASSWORD: my_password
-    TEST_DATABASE_URL: "postgres://my_user:my_password@db:5432/my_database?sslmode=disable"
-  script:
-    - go test -count=1 ./...
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: my_database
+          POSTGRES_USER: my_user
+          POSTGRES_PASSWORD: my_password
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U my_user -d my_database"
+          --health-interval 5s --health-retries 10
+    env:
+      TEST_DATABASE_URL: "postgres://my_user:my_password@localhost:5432/my_database?sslmode=disable"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: go test -count=1 ./...
 ```
 
 ## ตรวจว่าตัวแปรถึงจริงไหม

@@ -103,6 +103,7 @@ func TestWithCache(t *testing.T) {
 //	TEST_DATABASE_URL=postgres://… go test ./...      # the real engine
 //
 // Run the postgres path before pushing, pointed at your real migrations
-// (coretest.WithMigrations). sqlite has no partial indexes, no UUID type and no
-// ILIKE, and builds its schema from your Go structs — a suite that only ever
+// (coretest.WithMigrations). sqlite has no UUID type and no ILIKE, and builds its
+// schema from your Go structs, so an index that exists only in a migration (a
+// partial unique one, say) is not there at all — a suite that only ever
 // sees sqlite passes on constraints postgres rejects.

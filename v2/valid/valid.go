@@ -5,6 +5,7 @@
 package valid
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -151,28 +152,48 @@ type Validator struct {
 	ctx    core.IContext
 	errs   *Errors
 	prefix string
+
+	// mustIdx is the violation the last Must recorded, so the Message that
+	// follows it can reword it; -1 when that Must held or was ignored.
+	mustIdx int
 }
 
 // New creates a Validator bound to ctx (used by DB rules).
 func New(ctx core.IContext) *Validator {
-	return &Validator{ctx: ctx, errs: &Errors{}}
+	return &Validator{ctx: ctx, errs: &Errors{}, mustIdx: -1}
 }
 
 // Error returns the accumulated error, or nil when everything passed.
+//
+// A Check or CheckDB whose function failed with a core.IError is answered with
+// that error as it is — a service's own NOT_FOUND or PERMISSION_DENIED keeps its
+// status and code instead of turning into a 500 VALIDATION_ERROR.
 func (v *Validator) Error() core.IError {
 	if len(v.errs.items) == 0 && v.errs.dbErr == nil {
 		return nil
 	}
+	var ierr core.IError
+	if errors.As(v.errs.dbErr, &ierr) {
+		return ierr
+	}
 	return v.errs
 }
 
-// add records a violation (stop-on-first is enforced per field builder) and
-// returns its index, so a field builder's Message() can override its text.
+// add records a violation and returns its index, so a Message() can override
+// its text. The first violation of a field is the one reported: a field that
+// already has one — from another builder for the same name, or a Must — keeps
+// it, and add returns -1.
 func (v *Validator) add(field, code string, data any) int {
+	name := v.prefix + field
+	for _, existing := range v.errs.items {
+		if existing.Field == name {
+			return -1
+		}
+	}
 	v.errs.items = append(v.errs.items, Violation{
-		Field:   v.prefix + field,
+		Field:   name,
 		Code:    code,
-		Message: render(code, v.prefix+field, data),
+		Message: render(code, name, data),
 		Data:    data,
 	})
 	return len(v.errs.items) - 1
@@ -189,7 +210,7 @@ func (v *Validator) overrideMessage(idx int, msg string) {
 // Each validates every element of a slice with an index-prefixed sub-validator.
 func (v *Validator) Each(name string, length int, fn func(iv *Validator, i int)) {
 	for i := 0; i < length; i++ {
-		iv := &Validator{ctx: v.ctx, errs: v.errs, prefix: fmt.Sprintf("%s%s.%d.", v.prefix, name, i)}
+		iv := &Validator{ctx: v.ctx, errs: v.errs, prefix: fmt.Sprintf("%s%s.%d.", v.prefix, name, i), mustIdx: -1}
 		fn(iv, i)
 	}
 }
@@ -230,13 +251,32 @@ func (v *Validator) When(cond bool, fn func(v *Validator)) *Validator {
 // Must records a violation for field with code when ok is false. Use it for
 // cross-field or custom conditions the typed builders don't cover. Optional data
 // is attached to the violation (and available to the message template).
+//
+// Like a field builder's rules, the first violation of a field wins, so a Must
+// on a field that already failed records nothing. Follow it with Message to
+// word the violation at the call site instead of through the catalog:
+//
+//	v.Must("redirect_url", "REQUIRED", r.RedirectURL != nil || r.FailRedirectURL == nil).
+//		Message("redirect_url is required when fail_redirect_url is set")
 func (v *Validator) Must(field, code string, ok bool, data ...any) *Validator {
+	v.mustIdx = -1
 	if !ok {
 		var d any
 		if len(data) > 0 {
 			d = data[0]
 		}
-		v.add(field, code, d)
+		v.mustIdx = v.add(field, code, d)
+	}
+	return v
+}
+
+// Message overrides the message of the violation the Must just before it
+// recorded. It is a no-op when that Must held, when the field had already
+// failed, and anywhere but straight after a Must.
+func (v *Validator) Message(msg string) *Validator {
+	if v.mustIdx >= 0 {
+		v.overrideMessage(v.mustIdx, msg)
+		v.mustIdx = -1
 	}
 	return v
 }
@@ -270,7 +310,7 @@ func (v *Validator) Nested(name string, sub IValidatable) *Validator {
 // group returns a child validator sharing this one's errors/context with an
 // extended field prefix.
 func (v *Validator) group(name string) *Validator {
-	return &Validator{ctx: v.ctx, errs: v.errs, prefix: v.prefix + name + "."}
+	return &Validator{ctx: v.ctx, errs: v.errs, prefix: v.prefix + name + ".", mustIdx: -1}
 }
 
 // EachNested applies each item's rules under an indexed prefix (name.0., name.1.
@@ -278,9 +318,10 @@ func (v *Validator) group(name string) *Validator {
 func EachNested[T IValidatable](v *Validator, name string, items []T) {
 	for i, item := range items {
 		item.Validate(&Validator{
-			ctx:    v.ctx,
-			errs:   v.errs,
-			prefix: fmt.Sprintf("%s%s.%d.", v.prefix, name, i),
+			ctx:     v.ctx,
+			errs:    v.errs,
+			prefix:  fmt.Sprintf("%s%s.%d.", v.prefix, name, i),
+			mustIdx: -1,
 		})
 	}
 }

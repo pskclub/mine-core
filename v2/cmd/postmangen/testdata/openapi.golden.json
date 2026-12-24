@@ -245,6 +245,15 @@
                     "minLength": 1,
                     "maxLength": 10000
                   },
+                  "folder": {
+                    "type": "object",
+                    "description": "required",
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      }
+                    }
+                  },
                   "pinned": {
                     "type": "boolean"
                   },
@@ -257,11 +266,15 @@
                 },
                 "required": [
                   "title",
-                  "body"
+                  "body",
+                  "folder"
                 ]
               },
               "example": {
                 "body": "string",
+                "folder": {
+                  "name": "Sample name"
+                },
                 "pinned": true,
                 "title": "Sample title"
               }

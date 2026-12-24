@@ -4,8 +4,8 @@
 n, err := c.Incr("views:"+id, 1, core.NoExpiry)
 ```
 
-`Incr` adds `delta` and returns the new value. A negative delta subtracts; a delta
-of `0` reads the counter, creating it at zero if it is absent.
+`Incr` บวก `delta` แล้วคืนค่าใหม่ delta ติดลบคือลบออก ส่วน delta เป็น `0` คืออ่าน counter
+และถ้ายังไม่มีก็สร้างให้โดยเริ่มที่ศูนย์
 
 ```go
 c.Incr("views:"+id, 1, core.NoExpiry)    // increment
@@ -13,29 +13,32 @@ c.Incr("stock:"+id, -1, core.NoExpiry)   // decrement
 c.Incr("views:"+id, 0, core.NoExpiry)    // read
 ```
 
-## The TTL applies only on creation
+<a id="the-ttl-applies-only-on-creation"></a>
 
-This is the whole reason `Incr` takes a TTL at all. It is applied **only when
-this call creates the counter**, in one atomic script — so traffic inside a
-window cannot extend that window:
+## TTL มีผลเฉพาะตอนสร้าง
+
+นี่คือเหตุผลทั้งหมดที่ `Incr` รับ TTL มันจะตั้ง TTL **เฉพาะเมื่อการเรียกครั้งนี้เป็นตัวสร้าง counter**
+โดยทำใน script เดียวแบบ atomic — traffic ที่เข้ามาภายใน window จึงยืด window นั้นออกไปไม่ได้:
 
 ```go
 n, _ := c.Incr("rate:"+ip, 1, time.Minute)
 if n > 100 {
-    return ctx.NewError(nil, errmsgs.TooManyRequests)
+    return ctx.NewError(nil, emsgs.TooManyRequests)
 }
 ```
 
-Written by hand as `INCR` + `EXPIRE`, the second call resets the expiry on every
-request, and a client that keeps knocking is never allowed through again — a
-limiter that turns into a ban. One atomic operation is the fix.
+ถ้าเขียนเองเป็น `INCR` + `EXPIRE` คำสั่งที่สองจะเริ่มนับอายุใหม่ทุก request
+client ที่ยิงเข้ามาเรื่อยๆ จะไม่มีวันผ่านได้อีกเลย — limiter กลายเป็นการแบน
+ทางแก้คือทำเป็น operation เดียวที่ atomic
 
-## A fixed-window limiter
+<a id="a-fixed-window-limiter"></a>
 
-The framework ships this as `core.RateLimit(cache, limit, window)` — with the
-`X-RateLimit-*` headers, `Retry-After` and a per-route key (see
-[Middleware](./middleware.md)). This is what it does inside, kept here because
-the two decisions below are the ones to copy into any limiter of your own:
+## Limiter แบบ fixed window
+
+framework มีตัวนี้ให้แล้วคือ `core.RateLimit(cache, limit, window)` — พร้อม header
+`X-RateLimit-*`, `Retry-After` และ key แยกตาม route (ดู
+[Middleware](./middleware.md)) โค้ดข้างล่างคือสิ่งที่มันทำอยู่ข้างใน เก็บไว้ให้ดูตรงนี้
+เพราะการตัดสินใจสองข้อถัดจากโค้ดคือสิ่งที่ควรเอาไปใช้กับ limiter ที่เขียนเอง:
 
 ```go
 func RateLimit(app *core.App, limit int64, window time.Duration) echo.MiddlewareFunc {
@@ -62,29 +65,31 @@ e.Use(RateLimit(app, 100, time.Minute))                  // everywhere
 e.POST("/login", Login, RateLimit(app, 5, time.Minute))  // one route
 ```
 
-Two decisions in there worth copying:
+สองข้อในโค้ดนี้ที่ควรทำตาม:
 
-- **The window is in the key's TTL, not in a timestamp you compare.** No clock
-  arithmetic, no cleanup.
-- **A cache error lets the request through.** A rate limiter that fails closed
-  turns a redis blip into a full outage. Fail open unless the thing being limited
-  is more expensive than being down.
+- **window อยู่ใน TTL ของ key ไม่ใช่ timestamp ที่ต้องเอามาเทียบ** ไม่ต้องคำนวณเวลา
+  ไม่ต้องตามเก็บกวาด
+- **cache error แล้วปล่อย request ผ่าน** rate limiter ที่ fail closed ทำให้ redis สะดุดนิดเดียว
+  กลายเป็นล่มทั้งระบบ ให้ fail open เว้นแต่สิ่งที่จำกัดอยู่นั้นแพงกว่าการที่ระบบล่ม
 
-### What a fixed window is not
+<a id="what-a-fixed-window-is-not"></a>
 
-A fixed window resets all at once, so a client can send `limit` requests at
-`0:59` and `limit` more at `1:00` — twice the intended rate across a two-second
-span. That is acceptable for protecting a database and not acceptable for
-metering something billable.
+### สิ่งที่ fixed window ไม่ได้ให้
 
-For the second case, use a sliding window over a sorted set on the raw client, or
-a token bucket in a Lua script — both are `Redis()` territory:
+fixed window รีเซ็ตพร้อมกันทีเดียว client จึงส่ง `limit` request ตอน `0:59`
+แล้วส่งอีก `limit` ตอน `1:00` ได้ — เป็นสองเท่าของอัตราที่ตั้งใจไว้ภายในช่วงสองวินาที
+ยอมรับได้ถ้าใช้ป้องกัน database แต่ยอมรับไม่ได้ถ้าใช้วัดปริมาณของที่ต้องเก็บเงิน
+
+กรณีหลังให้ใช้ sliding window บน sorted set ผ่าน raw client หรือ token bucket ใน Lua script —
+ทั้งสองแบบต้องลงไปใช้ `Redis()`:
 
 ```go
 rdb := c.Redis()   // sorted set of request timestamps, trimmed by score
 ```
 
-## Counters worth having
+<a id="counters-worth-having"></a>
+
+## Counter ที่ควรมี
 
 ```go
 // per-account, not just per-IP: a NAT is one IP for a whole office
@@ -97,38 +102,40 @@ c.Incr("export:"+tenantID, 1, time.Hour)
 c.Incr("views:post:"+id, 1, core.NoExpiry)
 ```
 
-Rate-limit on the thing being protected. Limiting login attempts by IP alone lets
-a distributed attempt through and locks out an office; limiting by account alone
-lets one attacker spray a thousand accounts. Do both, with different limits.
+ให้ rate limit ที่สิ่งที่กำลังปกป้อง ถ้าจำกัดการ login ด้วย IP อย่างเดียว การโจมตีแบบกระจายหลายเครื่อง
+จะหลุดเข้ามาได้ แถมคนทั้งออฟฟิศโดนล็อกไปด้วย ถ้าจำกัดด้วยบัญชีอย่างเดียว ผู้โจมตีคนเดียวก็ไล่ลองได้เป็นพันบัญชี
+ให้ทำทั้งสองอย่าง โดยตั้ง limit คนละค่า
 
-## Counters are not durable
+<a id="counters-are-not-durable"></a>
 
-A counter in redis is lost on a flush, an eviction, or a restart without
-persistence. That is fine for a rate limit — the window resets, nobody is
-harmed — and not fine for anything anyone will read as a total.
+## Counter ไม่ใช่ที่เก็บถาวร
 
-| Use `Incr` for | Do not use it for |
+counter ใน redis หายได้เมื่อ flush เมื่อโดน evict หรือเมื่อ restart โดยไม่ได้เปิด persistence
+ถ้าเป็น rate limit ก็ไม่เป็นไร — window เริ่มใหม่ ไม่มีใครเดือดร้อน —
+แต่ใช้ไม่ได้กับอะไรก็ตามที่จะมีคนอ่านเป็นยอดรวม
+
+| ใช้ `Incr` กับ | อย่าใช้กับ |
 |---|---|
-| rate limits and quotas within a window | billing counters |
-| "how many views, roughly" | anything reconciled against money |
-| debouncing and throttling | stock levels — [use the database](./repository-writes.md#atomic-arithmetic) |
+| rate limit และโควตาภายใน window | counter สำหรับเก็บเงิน |
+| "ดูไปกี่ครั้ง โดยประมาณ" | อะไรก็ตามที่ต้องกระทบยอดกับเงิน |
+| debounce และ throttle | จำนวน stock — [ใช้ database](./repository-writes.md#atomic-arithmetic) |
 
-For a view count that must eventually be right, increment in redis and flush to
-the database periodically with a [job](./jobs.md). The cache absorbs the write
-rate; the database holds the truth.
+ถ้ายอดวิวต้องถูกต้องในท้ายที่สุด ให้บวกใน redis แล้วเขียนลง database เป็นระยะด้วย
+[job](./jobs.md) cache รับอัตราการเขียนไป ส่วน database เก็บค่าจริง
 
-## On a disabled cache
+<a id="on-a-disabled-cache"></a>
 
-`Incr` answers **zero**. That is the only honest answer — without a shared
-counter there is nothing to count — but it means a limit built on it never trips:
+## เมื่อ cache เป็น disabled
+
+`Incr` ตอบ **ศูนย์** ซึ่งเป็นคำตอบเดียวที่ตรงความจริง — ไม่มี counter กลางก็ไม่มีอะไรให้นับ —
+แต่แปลว่า limit ที่สร้างบนค่านี้ไม่มีวันทำงาน:
 
 ```go
 if n > limit { … }   // n is always 0 with no redis: never triggers
 ```
 
-An environment with no redis therefore enforces no rate limits. Usually that is
-correct (a developer's laptop should not rate-limit them). When it is not, say so
-out loud:
+environment ที่ไม่มี redis จึงไม่มี rate limit บังคับใช้เลย ปกติแล้วถูกต้อง
+(laptop ของ dev ไม่ควรมา rate limit ตัว dev เอง) ถ้ากรณีไหนไม่ใช่ ให้บอกออกมาให้ชัด:
 
 ```go
 if !c.Enabled() {
@@ -136,9 +143,11 @@ if !c.Enabled() {
 }
 ```
 
-## Decrementing a stock counter
+<a id="decrementing-a-stock-counter"></a>
 
-The tempting version is wrong:
+## การลด counter ของ stock
+
+แบบที่ชวนให้เขียนนั้นผิด:
 
 ```go
 // ❌ two requests can both see 1 remaining
@@ -148,17 +157,16 @@ if n > 0 {
 }
 ```
 
-Decrement **first** and check the result, because that is the part that is
-atomic:
+ให้ลด **ก่อน** แล้วค่อยเช็กผล เพราะส่วนที่ atomic คือการลด:
 
 ```go
 // ✅ exactly one caller can be the one that took it to 0
 n, _ := c.Incr("stock:"+sku, -1, core.NoExpiry)
 if n < 0 {
     c.Incr("stock:"+sku, 1, core.NoExpiry)   // put it back
-    return ctx.NewError(nil, errmsgs.OutOfStock)
+    return ctx.NewError(nil, emsgs.OutOfStock)
 }
 ```
 
-And for real stock, do this in the database instead — a redis counter that
-disagrees with the orders table is an incident, not a cache miss.
+และถ้าเป็น stock จริง ให้ทำใน database แทน — counter ใน redis ที่ไม่ตรงกับตาราง orders
+คือ incident ไม่ใช่ cache miss

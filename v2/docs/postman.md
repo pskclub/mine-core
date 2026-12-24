@@ -31,7 +31,7 @@ go tool postmangen -layout flat # หนึ่งโฟลเดอร์ต่�
 | ไฟล์ | เอาไปทำอะไร |
 |---|---|
 | `data/postman_collection.generated.json` | import เข้า Postman — `_postman_id` คงที่ การ import ทับจึงเป็นการ**อัปเดต** collection เดิม ไม่ใช่สร้างใบใหม่ทุกครั้ง |
-| `data/openapi.generated.json` | OpenAPI 3.1 — เอาไป `embed` แล้ว mount เป็นหน้า [API Reference](/v2/apidocs) ให้ dev/SA กดยิงได้จากเบราว์เซอร์โดยไม่ต้อง import อะไรเลย |
+| `data/openapi.generated.json` | OpenAPI 3.1 — เอาไป `embed` แล้ว mount เป็นหน้า [API Reference](./apidocs.md) ให้ dev/SA กดยิงได้จากเบราว์เซอร์โดยไม่ต้อง import อะไรเลย |
 
 เลือกเขียนอย่างเดียวได้ด้วย `-format`:
 
@@ -68,7 +68,7 @@ go tool postmangen -format both      # ค่าเริ่มต้น
 | `c.Param("id")`                                               | path variable `:id`                                                                                                           |
 | `v.Str("email", r.Email).Required().Email()`                  | ค่าตัวอย่างเป็น `user@example.com` — มาจาก **rule** ไม่ใช่การเดา                                                              |
 | `v.Str("role", r.Role).In("ADMIN", "MEMBER")`                 | ค่าตัวอย่างเป็น `ADMIN` — option แรกคือค่าที่ server รับแน่                                                                   |
-| `v.Str("role", r.Role).In(consts.RoleAdmin, roleMember)`      | เหมือนกันทุกประการ — argument ที่เป็น constant/var ถูกตามไปหาค่าจริง ([ดูด้านล่าง](#rule-ท-เข-ยนด-วย-constant))                |
+| `v.Str("role", r.Role).In(consts.RoleAdmin, roleMember)`      | เหมือนกันทุกประการ — argument ที่เป็น constant/var ถูกตามไปหาค่าจริง ([ดูด้านล่าง](#rule-ที่เขียนด้วย-constant))                |
 | `v.Str("password", r.Password).Length(minPasswordLength, 72)` | ยืดค่าให้ยาวพอตาม rule แม้ค่าต่ำสุดจะเป็น named constant                                                                      |
 | `ctx.GetPageOptions()`                                        | query `page` และ `limit` ติดมาให้เอง                                                                                          |
 | `return c.JSON(http.StatusOK, user)`                          | example response ที่ตาม type จริงของ `user` กลับไปถึง service ที่ผลิตมัน                                                      |
@@ -227,13 +227,17 @@ collection เก็บ "ค่าตัวอย่างหนึ่งค่�
 
 | เขียนใน `Valid(ctx)` | ได้ใน schema |
 |---|---|
-| `.Required()` | ชื่อ field อยู่ใน `required` |
+| `.Required()` | ชื่อ field อยู่ใน `required` — รวม `v.Field("address", r.Address).Required()` ของ object ซ้อน |
 | `.Email()` / `.UUID()` / `.URL()` / `.ISO8601()` | `format: email` / `uuid` / `uri` / `date-time` |
 | `.Length(8, 72)` บน `Str` | `minLength: 8`, `maxLength: 72` |
 | `.Min(1).Max(99)` บน `Int` | `minimum: 1`, `maximum: 99` |
 | `.Min(1)` บน `Arr` | `minItems: 1` |
 | `.In("ACTIVE", "INACTIVE")` | `enum` — และเป็น enum ชนิดเดียวกับ field เสมอ |
 | route ที่ผ่าน `AuthRequire` | `security: [{bearerAuth: []}]` + response `401` |
+
+`v.Must(field, "REQUIRED", ok)` **ไม่**ถูกอ่านเป็น required — generator ไม่รู้ว่า
+`ok` หมายถึงอะไร field ที่บังคับส่งแต่ไม่มี builder แบบมีชนิดรองรับ (object ซ้อน,
+map, หรือ string ที่ส่ง `""` มาก็ได้) ให้ใช้ `v.Field(...).Required()` แทน spec จึงจะตรง
 
 ### rule ที่เขียนด้วย constant
 
@@ -270,7 +274,7 @@ argument ที่เป็นผลของ**ฟังก์ชัน** (`In(a
 
 การจัดกลุ่มก็มาจากที่เดียวกับ folder ของ collection: tag หนึ่งตัวต่อกลุ่ม และ
 `x-tagGroups` เป็นชั้นบนสุด ให้ sidebar ของ
-[API Reference](/v2/apidocs#folder-sub-group) มี folder เหมือนกัน — ต่างกันตรง
+[API Reference](./apidocs.md#folder-sub-group) มี folder เหมือนกัน — ต่างกันตรง
 Postman ซ้อน folder ได้ไม่จำกัด ส่วน `x-tagGroups` ได้แค่สองชั้น path ที่ลึกกว่า
 นั้นจึงถูกยุบเป็นชื่อ tag เดียว (`sessions / active`)
 
@@ -299,7 +303,7 @@ postman-flat:
 	go tool postmangen -layout flat
 ```
 
-ถ้า service mount [API Reference](/v2/apidocs) ไว้ ให้ generate ก่อน build เสมอ
+ถ้า service mount [API Reference](./apidocs.md) ไว้ ให้ generate ก่อน build เสมอ
 — หน้าเว็บอ่านจากไฟล์ที่ `embed` เข้าไป ไฟล์เก่าแปลว่าหน้าเว็บอธิบาย API ของ
 เมื่อเดือนที่แล้วโดยไม่มีอะไรบอก
 
@@ -397,7 +401,7 @@ body ก้อนเดียวกันจึงนับได้ 1 บรร
 ## เมื่อ example response เป็น `{}`
 
 `{}` แปลว่ามันตาม type ปลายทางไม่เจอ ไม่ได้แปลว่า endpoint ตอบ object เปล่า —
-และในหน้า [API Reference](/v2/apidocs) มันจะโผล่เป็น schema `object` ที่ไม่มี
+และในหน้า [API Reference](./apidocs.md) มันจะโผล่เป็น schema `object` ที่ไม่มี
 field เลย ซึ่งอ่านผิดได้ง่ายกว่าใน Postman มาก
 
 รูปแบบที่ตามได้แล้ว:

@@ -1,36 +1,39 @@
 # Storage
 
-`core.IStorage` — object storage over
-[aws-sdk-go-v2](https://github.com/aws/aws-sdk-go-v2), compatible with S3 and
-S3-compatible services (MinIO, Cloudflare R2, DigitalOcean Spaces).
+`core.IStorage` คือ object storage ที่สร้างบน
+[aws-sdk-go-v2](https://github.com/aws/aws-sdk-go-v2) ใช้ได้กับ S3 และ service ที่เข้ากันได้กับ S3
+(MinIO, Cloudflare R2, DigitalOcean Spaces)
 
-`ctx.Storage()` returns a handle bound to the request context, so methods take no
-`ctx` — and a cancelled request stops the upload it started.
+`ctx.Storage()` คืน handle ที่ผูกกับ context ของ request ไว้แล้ว method ต่างๆ จึงไม่ต้องรับ
+`ctx` และเมื่อ request ถูก cancel การ upload ที่ request นั้นเริ่มไว้ก็หยุดตาม
 
 ```go
 err := ctx.Storage().Put("avatars/u1.png", file)
 url, err := ctx.Storage().PresignGet("avatars/u1.png", 15*time.Minute)
 ```
 
-## What this section covers
+<a id="what-this-section-covers"></a>
 
-| Page | |
+## หมวดนี้มีอะไรบ้าง
+
+| หน้า | |
 |---|---|
-| [Setup & backends](./storage-setup.md) | S3, MinIO, R2, credentials, prefixes, the memory backend |
-| [Uploading](./storage-upload.md) | `Put`, content types, metadata, uploads from a request |
+| [Setup & backends](./storage-setup.md) | S3, MinIO, R2, credential, prefix และ memory backend |
+| [Uploading](./storage-upload.md) | `Put`, content type, metadata, การ upload จาก request |
 | [Reading & listing](./storage-download.md) | streaming, `Stat`, `List`, copy, move, delete |
-| [Links](./storage-presign.md) | presigned GET and PUT, public URLs, CDNs |
-| [Recipes & testing](./storage-patterns.md) | direct browser upload, tenant isolation, cleanup |
+| [Links](./storage-presign.md) | presigned GET และ PUT, public URL, CDN |
+| [Recipes & testing](./storage-patterns.md) | upload ตรงจาก browser, แยกข้อมูลแต่ละ tenant, การเก็บกวาด |
 
-## It does not degrade quietly
+<a id="it-does-not-degrade-quietly"></a>
 
-Set no `S3_*` at all and `ctx.Storage()` still works — but every call returns a
-`STORAGE_DISABLED` error naming the missing configuration.
+## ไม่ degrade เงียบๆ
 
-That is deliberately different from the [cache](./cache.md), and the reason is
-worth stating: a cache miss is recoverable, because the value can be recomputed.
-An upload that was quietly dropped is a file the caller believes it saved and
-nobody can get back.
+ถึงไม่ตั้ง `S3_*` ไว้เลย `ctx.Storage()` ก็ยังเรียกได้ แต่ทุก call จะคืน error
+`STORAGE_DISABLED` ที่บอกว่าขาด config ตัวไหน
+
+ตรงนี้ตั้งใจให้ต่างจาก [cache](./cache.md) และเหตุผลก็ควรรู้ไว้: cache miss กู้ได้
+เพราะคำนวณค่าใหม่ได้ แต่ upload ที่หายไปเงียบๆ คือไฟล์ที่ caller เชื่อว่าบันทึกแล้ว
+และไม่มีใครเอากลับคืนมาได้
 
 ```go
 if !ctx.Storage().Enabled() {
@@ -38,28 +41,29 @@ if !ctx.Storage().Enabled() {
 }
 ```
 
-## The mental model
+<a id="the-mental-model"></a>
 
-Object storage is not a filesystem, and most storage bugs come from treating it
-like one:
+## มอง object storage ให้ถูก
 
-| It looks like | It actually is |
+object storage ไม่ใช่ filesystem และ bug เรื่อง storage ส่วนใหญ่ก็มาจากการใช้มันเหมือนเป็น
+filesystem:
+
+| ดูเหมือน | จริงๆ แล้วคือ |
 |---|---|
-| directories | a flat key space; `a/b/c.png` is one key containing slashes |
-| `mv` | a copy followed by a delete — there is no rename |
-| a mutable file | an immutable object; writing "changes" it by replacing it whole |
-| `ls` | a paginated scan of keys sharing a prefix |
-| a local disk | a network call, with network latency and network failures |
+| directory | key เรียงกันแบบแบนๆ ไม่มีชั้น `a/b/c.png` คือ key เดียวที่มี slash อยู่ข้างใน |
+| `mv` | copy แล้วตามด้วย delete ไม่มีการ rename |
+| ไฟล์ที่แก้ได้ | object ที่แก้ไม่ได้ การเขียนเพื่อ "แก้" คือเอาของใหม่ไปแทนทั้งก้อน |
+| `ls` | การไล่อ่าน key ที่ขึ้นต้นด้วย prefix เดียวกันทีละหน้า |
+| disk ในเครื่อง | network call ที่มีทั้ง latency และความล้มเหลวแบบ network |
 
-Two practical consequences. **Deleting a "folder"** means listing and deleting
-every key under a prefix (`DeleteByPrefix`), which is *N* operations rather than
-one. And **listing is not free** — see
-[Reading & listing](./storage-download.md#listing).
+ในทางปฏิบัติมีผลตามมาสองข้อ **การลบ "folder"** คือการ list แล้วลบทุก key ใต้ prefix นั้น
+(`DeleteByPrefix`) ซึ่งเป็น *N* operation ไม่ใช่ครั้งเดียว และ **การ list ไม่ฟรี** ดู
+[Reading & listing](./storage-download.md#listing)
 
 ## Keys
 
-A key is the whole address of an object. Give it a structure, and make the parts
-you did not choose unguessable:
+key คือที่อยู่ทั้งหมดของ object ให้วางโครงสร้างไว้ และทำส่วนที่เราไม่ได้เป็นคนกำหนดเอง
+ให้เดาไม่ได้:
 
 ```
 avatars/<user-id>.png              stable: overwriting replaces the avatar
@@ -68,10 +72,9 @@ tenants/<tenant-id>/exports/<uuid>.csv
 tmp/<uuid>                         swept by a lifecycle rule
 ```
 
-Never build a key from a filename a user supplied. `../../etc/passwd` is not a
-path traversal here — the key is flat — but `report.pdf` from two users is one
-object, and the second overwrites the first. Generate the name; keep the
-original in `Content-Disposition` or in your database.
+อย่าสร้าง key จากชื่อไฟล์ที่ผู้ใช้ส่งมา `../../etc/passwd` ในที่นี้ไม่ใช่ path traversal
+เพราะ key ไม่มีชั้น แต่ `report.pdf` จากผู้ใช้สองคนคือ object เดียวกัน และไฟล์ที่สองจะทับไฟล์แรก
+ให้ generate ชื่อเอง แล้วเก็บชื่อเดิมไว้ใน `Content-Disposition` หรือใน database
 
 ```go
 key := "uploads/" + utils.NewUUID() + path.Ext(file.Filename)
@@ -79,10 +82,10 @@ key := "uploads/" + utils.NewUUID() + path.Ext(file.Filename)
 
 ## Errors
 
-| Condition | What comes back |
+| กรณี | ได้อะไรกลับมา |
 |---|---|
-| the key is absent | error wrapping `core.ErrObjectNotFound` |
-| no `S3_*` configured | error wrapping `core.ErrStorageDisabled` (`STORAGE_DISABLED`) |
+| ไม่มี key นั้น | error ที่ wrap `core.ErrObjectNotFound` |
+| ไม่ได้ตั้ง `S3_*` | error ที่ wrap `core.ErrStorageDisabled` (`STORAGE_DISABLED`) |
 
 ```go
 body, err := ctx.Storage().Get(key)
@@ -91,9 +94,11 @@ if errors.Is(err, core.ErrObjectNotFound) {
 }
 ```
 
-`Exists` reports absence as `false` rather than an error, so a check is a check.
+ถ้าไม่มี object `Exists` จะตอบ `false` ไม่ใช่ error การเช็คจึงเป็นแค่การเช็คจริงๆ
 
-## The interface
+<a id="the-interface"></a>
+
+## Interface ทั้งหมด
 
 ```go
 type IStorage interface {
@@ -121,4 +126,4 @@ type IStorage interface {
 }
 ```
 
-`Get` streams the object (`io.ReadCloser`) — remember to `Close()` it.
+`Get` คืน object มาเป็น stream (`io.ReadCloser`) อย่าลืม `Close()`

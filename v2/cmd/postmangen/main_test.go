@@ -568,6 +568,7 @@ func TestExtractRules(t *testing.T) {
 func (r *T) Valid(v *V) {
 	v.Str("email", r.Email).Required().Email()
 	v.Str("role", r.Role).In("ADMIN", "MEMBER")
+	v.Field("address", r.Address).Required()
 }`
 
 	file, err := parser.ParseFile(token.NewFileSet(), "rules.go", src, 0)
@@ -589,6 +590,11 @@ func (r *T) Valid(v *V) {
 	}
 	if role := rules["Role"]; role == nil || !role.has("In") {
 		t.Errorf("Role rules missing In: %v", role)
+	}
+	// a nested object has no typed builder; Field is how it is made required,
+	// and the published schema has to say so
+	if address := rules["Address"]; address == nil || !address.has("Required") {
+		t.Errorf("Address rules missing Required: %v", address)
 	}
 }
 

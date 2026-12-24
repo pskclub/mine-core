@@ -1,9 +1,10 @@
 # Indexes & change streams
 
-## Creating indexes
+<a id="creating-indexes"></a>
 
-Run them at startup. Creating an index that already exists is a no-op, so it is
-safe on every boot:
+## สร้าง index
+
+รันตอน start การสร้าง index ที่มีอยู่แล้วไม่ทำให้เกิดอะไรขึ้น จึงรันทุกครั้งที่ boot ได้อย่างปลอดภัย:
 
 ```go
 func ensureIndexes(ctx core.IContext) error {
@@ -15,7 +16,7 @@ func ensureIndexes(ctx core.IContext) error {
 }
 ```
 
-Or through the driver layer, for a collection with no document type:
+หรือผ่าน driver layer สำหรับ collection ที่ไม่มี type ของ document:
 
 ```go
 m := ctx.DBMongo()
@@ -23,13 +24,14 @@ m.EnsureIndex("sessions", core.MongoIndex{Keys: []string{"token"}, Unique: true}
 m.EnsureIndexes("events", idx1, idx2, idx3)
 ```
 
-> Unlike SQL, where [migrations own the schema](./migrations.md), Mongo indexes
-> are declared in code and applied at boot. That works because creating one is
-> idempotent and Mongo has no schema to drift from — but it also means a
-> **removed** `MongoIndex` is not dropped. Use `DropIndex` deliberately when an
-> index is retired.
+> ต่างจาก SQL ที่ [migration เป็นเจ้าของ schema](./migrations.md) index ของ Mongo ประกาศในโค้ด
+> แล้วสร้างตอน boot ที่ทำแบบนี้ได้เพราะการสร้าง index เป็น idempotent และ Mongo ไม่มี schema
+> ให้คลาดเคลื่อนไปจากเดิม แต่ก็แปลว่า `MongoIndex` ที่**ลบออกจากโค้ด**จะไม่ถูก drop ให้ด้วย
+> เมื่อเลิกใช้ index ไหน ให้สั่ง `DropIndex` เองอย่างตั้งใจ
 
-## The index spec
+<a id="the-index-spec"></a>
+
+## ประกาศ index
 
 ```go
 type MongoIndex struct {
@@ -43,7 +45,7 @@ type MongoIndex struct {
 }
 ```
 
-A non-numeric direction goes after a colon:
+ทิศทางที่ไม่ใช่ตัวเลขให้ใส่หลังเครื่องหมาย colon:
 
 ```go
 core.MongoIndex{Keys: []string{"name:text"}}          // text search
@@ -51,13 +53,14 @@ core.MongoIndex{Keys: []string{"loc:2dsphere"}}       // geospatial
 core.MongoIndex{Keys: []string{"tenant_id:hashed"}}   // sharding
 ```
 
-## Compound indexes and order
+<a id="compound-indexes-and-order"></a>
 
-The order of the keys is the whole design. An index on `{status, joined}` serves
-a query filtering on `status` and sorting by `joined`; it does **not** serve one
-filtering on `joined` alone.
+## compound index กับลำดับของ key
 
-The rule that gets you most of the way: **equality, then sort, then range.**
+ลำดับของ key คือหัวใจทั้งหมดของการออกแบบ index บน `{status, joined}` รองรับ query ที่กรองด้วย
+`status` แล้วเรียงตาม `joined` แต่**ไม่**รองรับ query ที่กรองด้วย `joined` อย่างเดียว
+
+กฎที่ใช้ได้เกือบทุกกรณี: **equality ก่อน ตามด้วย sort แล้วค่อย range**
 
 ```go
 // serves: Eq("status", …).Sort("-joined")
@@ -66,7 +69,7 @@ The rule that gets you most of the way: **equality, then sort, then range.**
 core.MongoIndex{Keys: []string{"status", "-joined"}}
 ```
 
-Check what the planner actually did rather than guessing:
+ดูว่า planner ทำอะไรจริง แทนการเดา:
 
 ```go
 var plan bson.M
@@ -80,25 +83,27 @@ err := users.DB().Collection("users").Database().
     }).Decode(&plan)
 ```
 
-A `COLLSCAN` in the winning plan means no index was used.
+ถ้าเห็น `COLLSCAN` ใน winning plan แปลว่าไม่ได้ใช้ index เลย
 
 ## Unique indexes
 
-A unique index is the only thing that actually enforces uniqueness. A
-check-then-insert in application code loses the race that matters:
+unique index คือสิ่งเดียวที่บังคับไม่ให้ซ้ำได้จริง การเช็กก่อนแล้วค่อย insert ในโค้ดของแอป
+จะแพ้ race ในจังหวะที่สำคัญ:
 
 ```go
 users.EnsureIndexes(core.MongoIndex{Keys: []string{"email"}, Unique: true})
 
 if err := users.Create(&u); errors.Is(err, core.ErrDuplicateKey) {
-    return c.NewError(err, errmsgs.EmailAlreadyExists)   // a 409
+    return c.NewError(err, emsgs.EmailAlreadyExists)   // a 409
 }
 ```
 
-### Partial: unique among the live documents
+<a id="partial-unique-among-the-live-documents"></a>
 
-Soft deletes and a unique index disagree: a deleted user still holds the email
-address. `Partial` indexes only the documents that matter:
+### Partial: ห้ามซ้ำเฉพาะ document ที่ยังไม่ถูกลบ
+
+soft delete กับ unique index ขัดกัน เพราะ user ที่ถูกลบไปแล้วยังถือ email นั้นอยู่
+`Partial` ทำ index เฉพาะ document ที่เกี่ยวข้อง:
 
 ```go
 core.MongoIndex{
@@ -108,28 +113,39 @@ core.MongoIndex{
 }
 ```
 
-`Sparse` is the older, blunter version — it skips documents where the key is
-missing entirely. Prefer `Partial`, which says what it means.
+`Sparse` คือรุ่นที่เก่ากว่าและหยาบกว่า มันข้าม document ที่ไม่มี key นั้นอยู่เลย
+ควรเลือก `Partial` ที่เขียนเงื่อนไขไว้ตรงๆ
 
-## TTL: documents that expire
+<a id="ttl-documents-that-expire"></a>
+
+## TTL: document ที่หมดอายุ
 
 ```go
 core.MongoIndex{Keys: []string{"created_at"}, TTL: 24 * time.Hour}
-core.MongoIndex{Keys: []string{"expires_at"}, TTL: 0}   // expire *at* that time
+core.MongoIndex{Keys: []string{"expires_at"}, TTL: time.Second}   // expire *at* that time, plus one second
 ```
 
-A TTL index needs a single, date-typed key. Mongo's background task sweeps about
-once a minute, so "expired" and "gone" are up to a minute apart — do not build a
-security boundary on the deletion timing. Check the timestamp too.
+::: warning
+**`TTL: 0` ไม่ใช่ "หมดอายุตรงเวลาใน field นั้น"** แบบ `expireAfterSeconds: 0` ของ Mongo framework อ่านค่า 0
+ว่า "ไม่ได้ตั้ง TTL" จึงได้ index ธรรมดาที่**ไม่ลบอะไรเลย**และไม่มี error ใช้ `TTL: time.Second` กับ field ที่เก็บ
+เวลาหมดอายุ หนึ่งวินาทีที่เพิ่มมาไม่มีผลอะไรเพราะ Mongo กวาดนาทีละครั้งอยู่แล้ว
 
-TTL is the right answer for sessions, one-time tokens, rate-limit rows and
-anything else whose value is time-boxed. It is the wrong answer for data with a
-retention *policy*, because it deletes silently and leaves no record.
+ถ้าเคยสร้างด้วย `TTL: 0` ไปแล้ว การแก้โค้ดอย่างเดียวไม่พอ Mongo จะไม่ยอมสร้าง index ชื่อเดิมที่ option ต่างกัน
+ให้ `DropIndex` ตัวเก่าก่อน แล้วตรวจด้วย `ListIndexes` ว่ามี `expireAfterSeconds`
+:::
 
-## Multikey: indexing inside arrays
+TTL index ต้องมี key ตัวเดียวและเป็นชนิดวันเวลา งานเบื้องหลังของ Mongo กวาดประมาณนาทีละครั้ง
+"หมดอายุ" กับ "หายไปแล้ว" จึงห่างกันได้ถึงหนึ่งนาที
+อย่าเอาจังหวะการลบไปใช้เป็นเส้นกั้นด้านความปลอดภัย ให้ตรวจ timestamp ด้วย
 
-An index on an array path is a multikey index — Mongo makes one entry per
-element:
+TTL เหมาะกับ session, one-time token, แถวของ rate limit และอะไรก็ตามที่มีค่าแค่ช่วงเวลาหนึ่ง
+แต่ไม่เหมาะกับข้อมูลที่มี*นโยบาย*การเก็บรักษา เพราะมันลบเงียบๆ และไม่ทิ้งบันทึกไว้
+
+<a id="multikey-indexing-inside-arrays"></a>
+
+## Multikey: index ข้างใน array
+
+index บน path ที่เป็น array คือ multikey index โดย Mongo สร้างหนึ่ง entry ต่อหนึ่ง element:
 
 ```go
 users.EnsureIndexes(
@@ -140,21 +156,24 @@ users.EnsureIndexes(
 )
 ```
 
-Only **one** array field per compound index. `{items.sku, tags}` is rejected,
-because the number of index entries would be the product of the two arrays.
+compound index หนึ่งตัวมี field ที่เป็น array ได้แค่**ตัวเดียว** `{items.sku, tags}` จะถูกปฏิเสธ
+เพราะจำนวน entry จะเท่ากับผลคูณของสอง array
 
-## Managing indexes
+<a id="managing-indexes"></a>
+
+## จัดการ index
 
 ```go
 list, err := m.ListIndexes("users")     // []map[string]any
 err = m.DropIndex("users", "email_1")
 ```
 
-Dropping an index that a query depends on turns that query into a collection
-scan, quietly, under production load. Confirm what uses it with `explain` before
-removing it.
+การ drop index ที่ query พึ่งอยู่ ทำให้ query นั้นกลายเป็นการสแกนทั้ง collection เงียบๆ
+ภายใต้โหลดของ production ก่อนลบให้ยืนยันด้วย `explain` ว่ามีอะไรใช้มันอยู่บ้าง
 
-## Collection management
+<a id="collection-management"></a>
+
+## จัดการ collection
 
 ```go
 names, err := m.ListCollections()
@@ -163,8 +182,8 @@ err = m.DropCollection("temp_import")
 
 ## Change streams
 
-A change stream is a live feed of the writes to a collection. It needs a
-**replica set** — a standalone server refuses to open one.
+change stream คือ feed สดของการเขียนที่เกิดกับ collection ต้องมี **replica set**
+server แบบ standalone จะไม่ยอมเปิดให้
 
 ```go
 stream, err := mongorepo.New[User](ctx).Eq("status", "active").Watch()
@@ -183,14 +202,17 @@ for stream.Next(ctx) {
     }
     ctx.Log().Info("user changed", "op", event.OperationType, "id", event.FullDocument.ID)
 }
-return ctx.NewError(stream.Err(), errmsgs.DBError)
+if err := stream.Err(); err != nil {
+    return ctx.NewError(err, errmsgs.DBError)
+}
+return nil
 ```
 
-The repository re-points its filter at `fullDocument` when it builds the
-pipeline, so `Eq("status", "active").Watch()` means what it reads like — the
-change events for active users, not events whose top level has a `status` field.
+repository ย้าย filter ไปชี้ที่ `fullDocument` ให้ตอนประกอบ pipeline
+`Eq("status", "active").Watch()` จึงหมายความตามที่อ่าน คือ change event ของ user ที่ active
+ไม่ใช่ event ที่มี field `status` อยู่ชั้นบนสุด
 
-Through the driver layer, with your own pipeline:
+ผ่าน driver layer ด้วย pipeline ของตัวเอง:
 
 ```go
 stream, err := m.Watch("users", []bson.M{
@@ -198,18 +220,19 @@ stream, err := m.Watch("users", []bson.M{
 })
 ```
 
-### What a change stream is not
+<a id="what-a-change-stream-is-not"></a>
+
+### change stream ไม่ใช่อะไร
 
 | | |
 |---|---|
-| It **is** | a live feed for cache invalidation, search indexing, projections, websockets |
-| It is **not** | a queue: no acknowledgement, no retry, no dead letter |
+| มัน**คือ** | feed สดสำหรับล้าง cache, ทำ search index, projection, websocket |
+| มัน**ไม่ใช่** | คิว: ไม่มี acknowledgement, ไม่มี retry, ไม่มี dead letter |
 
-A consumer that goes away loses what happened while it was gone unless it stores
-a resume token and reopens from it. If losing an event would be a bug, write the
-fact down durably and let a [job](./jobs.md) act on it — the same reasoning that
-applies to [pub/sub](./pubsub.md#when-not-to-use-it).
+consumer ที่หายไปจะพลาดสิ่งที่เกิดขึ้นระหว่างนั้น เว้นแต่จะเก็บ resume token ไว้แล้วเปิดใหม่จากจุดนั้น
+ถ้าการพลาด event ถือเป็น bug ให้บันทึกสิ่งที่เกิดขึ้นลงที่เก็บถาวร แล้วให้ [job](./jobs.md) มาทำงานต่อ
+เหตุผลเดียวกับที่ใช้กับ [pub/sub](./pubsub.md#when-not-to-use-it)
 
-Also: `fullDocument` is only present on updates when the stream asks for it
-(`fullDocument: "updateLookup"`), and that lookup reads the document as it is
-*now*, not as it was at the moment of the change.
+อีกเรื่องคือ ตอน update จะมี `fullDocument` ก็ต่อเมื่อ stream ขอไว้
+(`fullDocument: "updateLookup"`) และการ lookup นั้นอ่าน document ในสภาพ*ตอนนี้*
+ไม่ใช่สภาพ ณ จังหวะที่เกิดการเปลี่ยนแปลง

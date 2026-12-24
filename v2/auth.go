@@ -3,7 +3,11 @@ package core
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
+	"database/sql/driver"
 	"encoding/hex"
+	"errors"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -22,6 +26,10 @@ const (
 // TokenVerifier turns a raw bearer token into a ContextUser, or an error when the
 // token is invalid. ctx is the request context (for DB/cache lookups). This is
 // the strategy that lets Auth support JWTs, opaque/hashed tokens, or both.
+//
+// Return an IError to choose the answer yourself. Any other error is a 401,
+// unless it says the check could not be made (a refused connection, a timeout),
+// which is a 503.
 type TokenVerifier func(ctx context.Context, token string) (*ContextUser, error)
 
 // UserResolver maps verified JWT claims to a ContextUser.
@@ -32,6 +40,7 @@ type Auth struct {
 	verify    TokenVerifier
 	lookup    func(ec *echo.Context) string
 	jwtSecret string // set by NewJWTAuth; enables SignToken
+	refuse    IError // set when no such Auth was registered; see App.Auth
 }
 
 type authConfig struct {
@@ -111,15 +120,24 @@ func HashedTokenVerifier(lookup func(ctx context.Context, tokenHash string) (*Co
 
 // ChainVerifiers tries each verifier in order and returns the first user it
 // resolves — handy to accept both JWTs and opaque API keys on the same routes.
+//
+// When none does, a verifier that could not make its check decides the answer
+// over one that refused the token: it may be the one that would have accepted.
 func ChainVerifiers(verifiers ...TokenVerifier) TokenVerifier {
 	return func(ctx context.Context, token string) (*ContextUser, error) {
-		var lastErr error
+		var lastErr, unchecked error
 		for _, v := range verifiers {
 			user, err := v(ctx, token)
 			if err == nil && user != nil {
 				return user, nil
 			}
+			if unchecked == nil && err != nil && couldNotCheck(authError(err)) {
+				unchecked = err
+			}
 			lastErr = err
+		}
+		if unchecked != nil {
+			return nil, unchecked
 		}
 		if lastErr == nil {
 			lastErr = errUnauthorized("invalid token")
@@ -155,14 +173,20 @@ func (a *Auth) SignToken(claims jwt.MapClaims, ttl time.Duration) (string, IErro
 
 // --- middleware ---
 
-// Middleware requires a valid bearer token; otherwise it returns 401. On success
-// the user is available in handlers via c.GetUser().
+// Middleware requires a valid bearer token; otherwise it returns 401, or 503
+// when the token could not be checked. On success the user is available in
+// handlers via c.GetUser().
 func (a *Auth) Middleware() echo.MiddlewareFunc { return a.middleware(true) }
 
-// Optional validates the token when present but allows anonymous requests.
+// Optional validates the token when present but allows anonymous requests. A
+// refused token is anonymous too; one that could not be checked is a 503, since
+// serving a signed-in user the anonymous answer shows them their data gone.
 func (a *Auth) Optional() echo.MiddlewareFunc { return a.middleware(false) }
 
 func (a *Auth) middleware(required bool) echo.MiddlewareFunc {
+	if a.refuse != nil {
+		return refuseWith(a.refuse)
+	}
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(ec *echo.Context) error {
 			token := a.lookup(ec)
@@ -175,8 +199,9 @@ func (a *Auth) middleware(required bool) echo.MiddlewareFunc {
 
 			user, err := a.verify(ec.Request().Context(), token)
 			if err != nil || user == nil {
-				if required {
-					return authError(err)
+				failure := authError(err)
+				if required || couldNotCheck(failure) {
+					return failure
 				}
 				return next(ec)
 			}
@@ -214,6 +239,9 @@ func ContextUserOf(c *echo.Context) *ContextUser {
 // RequireRole allows the request only when the authenticated user's Segment
 // (role) is one of roles. Chain it after Middleware.
 func (a *Auth) RequireRole(roles ...string) echo.MiddlewareFunc {
+	if a.refuse != nil {
+		return refuseWith(a.refuse)
+	}
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(ec *echo.Context) error {
 			user, ok := ec.Get(userContextKey).(*ContextUser)
@@ -260,12 +288,45 @@ func defaultUserResolver(claims jwt.MapClaims) (*ContextUser, error) {
 	return u, nil
 }
 
-// authError preserves an IError (e.g. JWT's 401) or falls back to a generic 401.
+// statusClientClosedRequest is nginx's 499, which net/http has no constant for:
+// the caller went away, so there is nobody to answer and nothing to report.
+const statusClientClosedRequest = 499
+
+// authError is what the client is told about a failed verification. An IError
+// (e.g. JWT's 401) already says. Otherwise the question is whether the token was
+// refused or never checked: a client that reads 401 throws its token away, so
+// answering that during a database restart signs everybody out.
 func authError(err error) IError {
-	if ie, ok := err.(IError); ok {
+	var ie IError
+	switch {
+	case err == nil:
+		return errUnauthorized("invalid or expired token")
+	case errors.As(err, &ie):
 		return ie
+	case errors.Is(err, context.Canceled):
+		return New(statusClientClosedRequest, "REQUEST_CANCELED", "the request was canceled").WithCause(err)
+	case isUnreachable(err):
+		return New(http.StatusServiceUnavailable, "AUTH_UNAVAILABLE",
+			"authentication is temporarily unavailable").WithCause(err)
+	default:
+		return errUnauthorized("invalid or expired token")
 	}
-	return errUnauthorized("invalid or expired token")
+}
+
+// isUnreachable recognises the errors that can only mean "could not ask". The
+// list is short on purpose: a verifier may refuse a token with any error it
+// likes, and one mistaken for an outage would answer 503 to every bad token.
+func isUnreachable(err error) bool {
+	var netErr net.Error // a refused or dropped connection, and any timeout
+	return errors.As(err, &netErr) ||
+		errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, driver.ErrBadConn) ||
+		errors.Is(err, sql.ErrConnDone)
+}
+
+// couldNotCheck reports whether a verification failed without judging the token.
+func couldNotCheck(err IError) bool {
+	return err.GetStatus() >= http.StatusInternalServerError || err.GetStatus() == statusClientClosedRequest
 }
 
 func errUnauthorized(msg string) IError {

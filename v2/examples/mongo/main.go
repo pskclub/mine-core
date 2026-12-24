@@ -15,7 +15,7 @@
 // It needs a MongoDB, and a single-node replica set rather than a standalone
 // server — transactions and change streams are refused without one:
 //
-//	docker run -d --rm -p 27017:27017 --name idin-mongo mongo:7 --replSet rs0 && sleep 3 && docker exec idin-mongo mongosh --quiet --eval 'rs.initiate()'
+//	docker run -d --rm -p 27017:27017 --name mine-core-mongo mongo:7 --replSet rs0 && sleep 3 && docker exec mine-core-mongo mongosh --quiet --eval 'rs.initiate()'
 //
 // Then run it with:
 //
@@ -43,8 +43,8 @@ func main() {
 	if appErr != nil {
 		log.Warn("no MongoDB reachable — nothing to demonstrate",
 			"err", appErr.Error(),
-			"start_one", "docker run -d --rm -p 27017:27017 --name idin-mongo mongo:7 --replSet rs0",
-			"then", "docker exec idin-mongo mongosh --quiet --eval 'rs.initiate()'")
+			"start_one", "docker run -d --rm -p 27017:27017 --name mine-core-mongo mongo:7 --replSet rs0",
+			"then", "docker exec mine-core-mongo mongosh --quiet --eval 'rs.initiate()'")
 		return
 	}
 	// Shutdown closes the client that was handed to core.WithMongo — handing it

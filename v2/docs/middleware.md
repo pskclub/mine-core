@@ -106,13 +106,17 @@ default คือ IP ของ client ทุก response ติด `X-RateLimit-
 - `RateLimitSkip(fn)` — ยกเว้น health check หรือ internal caller
 - `RateLimitPrefix(name)` — สอง limit บน route เดียวกันคนละ window ต้องคนละ prefix
 
-⚠️ **fail-open** — cache พัง หรือ service ไม่มี `CACHE_*` (cache ปิดอยู่ `Incr` คืน 0)
+::: warning
+**fail-open** — cache พัง หรือ service ไม่มี `CACHE_*` (cache ปิดอยู่ `Incr` คืน 0)
 ทุก request ผ่านหมด เพราะ limiter ที่ fail-closed ทำให้ redis สะดุดครั้งเดียวกลายเป็น
 outage ทั้งระบบ สิ่งที่ต้องกันจริงๆ แม้ไม่มี cache (จำนวนครั้งกรอก OTP ผิด) ต้องนับใน database
+:::
 
-⚠️ IP มาจาก `RealIP()` ของ echo ซึ่งอ่าน peer address เว้นแต่ตั้ง `IPExtractor` — หลัง
+::: warning
+IP มาจาก `RealIP()` ของ echo ซึ่งอ่าน peer address เว้นแต่ตั้ง `IPExtractor` — หลัง
 load balancer ทุก request มี address เดียวกัน ต้องตั้ง `e.IPExtractor =
 echo.ExtractIPFromXFFHeader(...)` ด้วย range ของ proxy ไม่งั้นทั้ง service แชร์ budget เดียว
+:::
 
 `SecureHeaders()` ตั้ง `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`,
 `Referrer-Policy: strict-origin-when-cross-origin` และ `Strict-Transport-Security`
@@ -132,9 +136,11 @@ e.GET("/feed", Feed, a.Optional())          // ไม่มีก็ได้ �
 e.DELETE("/users/:id", Delete, a.Middleware(), a.RequireRole("admin"))
 ```
 
-⚠️ **`RequireRole` ต้องต่อท้าย `Middleware()` เสมอ** — มันอ่านผู้ใช้ที่ `Middleware()`
+::: warning
+**`RequireRole` ต้องต่อท้าย `Middleware()` เสมอ** — มันอ่านผู้ใช้ที่ `Middleware()`
 วางไว้ใน context ไม่ได้ verify token เอง เขียนมันเดี่ยวๆ จะได้ `401` ทุก request แม้จะ
 ส่ง token ที่ถูกต้องมา เพราะไม่มีใคร resolve token นั้นเลย
+:::
 
 รายละเอียดของ verifier แต่ละแบบอยู่ใน [Authentication](./auth.md)
 
@@ -164,57 +170,30 @@ group ปลอดภัยกว่า — route ที่เพิ่มที
 auth, `users` เป็นของ user ถ้า package `middlewares` import ทั้งสอง วงจะปิดทันที
 เพราะ route ของทั้งคู่อยู่หลัง middleware นี้
 
-ทางออกคือ **ไม่ import อะไรเลย แล้วรับ lookup ตอน startup**:
+ทางออกคือ **ไม่ import อะไรเลย** ให้ composition root ลงทะเบียน guard ไว้กับ App
+แล้ว `middlewares` หยิบมาใช้:
 
 ```go
 // middlewares/auth.go
-type TokenResolver func(ctx context.Context, tokenHash string) (*core.ContextUser, error)
-
-// guards เก็บ *core.Auth หนึ่งตัวต่อหนึ่ง App
-//
-// key ด้วย App ไม่ใช่ตัวแปร global ตัวเดียว เพราะ process หนึ่งมีได้หลาย App:
-// ทุก test สร้างของตัวเองบน database ของตัวเอง global ตัวเดียวจะใช้ได้จนถึง
-// t.Parallel() ตัวแรก แล้วจะเริ่ม authenticate request ของ test หนึ่งด้วยข้อมูล
-// ของอีก test — ความพังที่อ่านออกเป็นอย่างอื่นได้ทุกอย่างยกเว้นสิ่งที่มันเป็น
-var guards sync.Map // *core.App -> *core.Auth
-
-func RegisterAuth(app *core.App, resolve TokenResolver) {
-    guards.Store(app, core.NewAuth(core.HashedTokenVerifier(resolve)))
-}
-
 func AuthRequire(e *core.Server) echo.MiddlewareFunc {
-    return authFor(e, (*core.Auth).Middleware)
+    return e.App().Auth().Middleware()
 }
 ```
 
 ```go
-// cmd/api.go — ที่เดียวที่รู้จัก module ทั้งหมด
+// cmd/modules.go — ที่เดียวที่รู้จัก module ทั้งหมด
 usersFor := func(ctx core.IContext) auth.Users { return user.NewUserService(ctx) }
-middlewares.RegisterAuth(app, auth.ResolveToken(app, usersFor))
+app.RegisterAuth("default", core.NewAuth(core.HashedTokenVerifier(auth.ResolveToken(app, usersFor))))
 ```
 
-`*core.Server` ที่ส่งเข้า `AuthRequire(e)` มีไว้เพื่อหยิบ guard ของ App นั้น —
-`e.App()` คือคำตอบ ไม่ใช่ตัวแปร global
+guard ผูกกับ App ไม่ใช่ตัวแปร global เพราะ process หนึ่งมีได้หลาย App: ทุก test สร้างของตัวเอง
+บน database ของตัวเอง global ตัวเดียวจะใช้ได้จนถึง `t.Parallel()` ตัวแรก แล้วจะเริ่ม authenticate
+request ของ test หนึ่งด้วยข้อมูลของอีก test
 
-server ที่สร้างโดยไม่ได้เรียก `RegisterAuth` จะได้ middleware ที่ปฏิเสธทุก request
-พร้อม log บอกวิธีแก้ **ตั้งแต่ตอนลงทะเบียน route** ไม่ใช่ nil dereference ใน
-request แรก:
+App ที่ไม่มีใครเรียก `RegisterAuth` จะได้ middleware ที่ปฏิเสธทุก request พร้อม log บอกวิธีแก้
+**ตั้งแต่ตอนลงทะเบียน route** ไม่ใช่ nil dereference ใน request แรก
 
-```go
-func authFor(e *core.Server, pick func(*core.Auth) echo.MiddlewareFunc) echo.MiddlewareFunc {
-    stored, found := guards.Load(e.App())
-    if !found {
-        e.App().Log().Error("authentication is not configured",
-            "hint", "call middlewares.RegisterAuth(app, ...) before registering routes")
-
-        return notConfigured
-    }
-
-    return pick(stored.(*core.Auth))
-}
-```
-
-ไฟล์เต็ม: [middlewares/auth.go](https://github.com/pskclub/mine-core-template/blob/main/middlewares/auth.go)
+guard หลายตัวใน service เดียว และการเช็กสิทธิ์ด้วยกฎของตัวเอง อยู่ที่ [Authentication](./auth.md#named-auth)
 
 ## Testing protected routes
 

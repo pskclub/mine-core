@@ -15,10 +15,9 @@ err = ctx.Storage().Put("reports/2026.pdf", r, core.StoragePutOptions{
 err = ctx.Storage().PutBytes("keys/1.pem", pem)
 ```
 
-A large or unknown-size body is uploaded in parts, so memory is bounded by the
-part size rather than by the file. `Put` therefore takes any `io.Reader` — an
-HTTP request body, a `*os.File`, a pipe from a generator — without buffering the
-whole thing first.
+body ที่ใหญ่หรือไม่รู้ขนาดจะถูกแบ่ง upload เป็น part memory ที่ใช้จึงขึ้นกับขนาดของ part
+ไม่ใช่ขนาดของไฟล์ `Put` เลยรับ `io.Reader` อะไรก็ได้ ทั้ง body ของ HTTP request, `*os.File`
+หรือ pipe จากตัว generate โดยไม่ต้อง buffer ทั้งก้อนก่อน
 
 ## Options
 
@@ -36,11 +35,10 @@ type StoragePutOptions struct {
 
 ### ContentType
 
-Guessed from the key's extension when empty, falling back to
-`application/octet-stream`. It matters more than it looks: it is what the browser
-trusts when the object is served, so a PNG stored as `application/octet-stream`
-downloads instead of rendering, and an HTML file stored as `text/html` **renders**
-— which is a stored-XSS hole if users can upload one.
+ถ้าไม่ระบุ จะเดาจากนามสกุลของ key และถ้าเดาไม่ได้จะใช้ `application/octet-stream`
+ค่านี้สำคัญกว่าที่คิด เพราะเป็นสิ่งที่ browser เชื่อตอน serve object: PNG ที่เก็บเป็น
+`application/octet-stream` จะถูกดาวน์โหลดแทนที่จะแสดงผล ส่วนไฟล์ HTML ที่เก็บเป็น `text/html`
+จะ**แสดงผล** ซึ่งเป็นช่องโหว่ stored XSS ถ้าผู้ใช้ upload ไฟล์แบบนั้นได้
 
 ```go
 // ✅ decide the type yourself for anything a user supplied
@@ -50,27 +48,29 @@ ctx.Storage().Put(key, src, core.StoragePutOptions{
 })
 ```
 
-Trusting the browser's `Content-Type` header on an upload is trusting the
-uploader. Sniff it, allowlist it, or force a download.
+การเชื่อ header `Content-Type` ที่ browser ส่งมาตอน upload ก็คือการเชื่อคนที่ upload
+ให้ตรวจชนิดจากเนื้อไฟล์ ทำ allowlist หรือบังคับให้ดาวน์โหลด
 
 ### Attachment
 
-Sets `Content-Disposition` so the object downloads under a chosen filename
-instead of rendering inline. Non-ASCII names are encoded correctly, so a Thai
-filename arrives as a Thai filename:
+ตั้ง `Content-Disposition` ให้ object ถูกดาวน์โหลดด้วยชื่อไฟล์ที่เลือก แทนที่จะแสดงผลใน browser
+ชื่อที่ไม่ใช่ ASCII จะ encode ให้ถูกต้อง ชื่อไฟล์ภาษาไทยจึงไปถึงปลายทางเป็นภาษาไทย:
 
 ```go
 core.StoragePutOptions{Attachment: "รายงานประจำปี.pdf"}
 ```
 
-This is what lets the *key* be a UUID while the user still gets a sensible
-filename — which is the right arrangement, because the key must be unguessable
-and the filename must be readable, and those are different jobs.
+ตัว header เองเป็น ASCII เสมอ: ชื่อจริงส่งไปใน `filename*` แบบ percent-encoded ส่วน `filename`
+เป็นชื่อแทนที่ใส่ `_` แทนทุกตัวอักษรที่ header เก็บไม่ได้ (`รายงาน.pdf` → `______.pdf`)
+เผื่อ client ที่เก่าเกินกว่าจะอ่านตัวแรกได้ browser ใช้ `filename*`
+
+ตัวนี้เองที่ทำให้ใช้ UUID เป็น *key* ได้ โดยที่ผู้ใช้ยังได้ชื่อไฟล์ที่อ่านรู้เรื่อง
+และควรทำแบบนี้ เพราะ key ต้องเดาไม่ได้ ส่วนชื่อไฟล์ต้องอ่านออก ซึ่งเป็นคนละหน้าที่กัน
 
 ### CacheControl
 
-Baked into the object at write time and served on every read. It is what makes a
-CDN in front of the bucket worth having:
+ฝังไปกับ object ตั้งแต่ตอนเขียน และส่งออกไปทุกครั้งที่อ่าน CDN ที่วางหน้า bucket
+จะคุ้มก็เพราะค่านี้:
 
 ```go
 // immutable content under a content-addressed key
@@ -80,95 +80,125 @@ CacheControl: "public, max-age=31536000, immutable"
 CacheControl: "public, max-age=60"
 ```
 
-An object written with a long `max-age` under a **stable** key cannot be updated
-in any meaningful sense — caches will hold the old one. Long caching wants
-content-addressed keys.
+object ที่ตั้ง `max-age` ยาวไว้ใต้ key ที่**คงที่** ในทางปฏิบัติถือว่า update ไม่ได้
+เพราะ cache จะถือของเก่าไว้ ถ้าจะ cache นานต้องใช้ key ที่สร้างจากเนื้อหา (content-addressed)
 
 ### Metadata
 
-Becomes `x-amz-meta-*` headers, returned again by `Stat`:
+กลายเป็น header `x-amz-meta-*` และได้คืนมาตอนเรียก `Stat`:
 
 ```go
 Metadata: map[string]string{"owner": "u-1", "original": file.Filename}
 ```
 
-Useful for small facts that should travel with the object. It is **not** a
-database: it cannot be queried, it is only visible per-object, and header values
-must be ASCII. Anything you will search by belongs in a row.
+เหมาะกับข้อมูลเล็กๆ ที่ควรติดไปกับ object แต่**ไม่ใช่** database: query ไม่ได้
+ดูได้ทีละ object เท่านั้น และค่าใน header ต้องเป็น ASCII อะไรที่จะใช้ค้นหาควรเก็บเป็น row
 
 ### Public
 
-Marks the object world-readable via an object ACL. It only works on buckets that
-still allow ACLs — **most modern S3 buckets do not**, and serve public objects
-through a bucket policy or a CDN instead. Prefer configuring the bucket over
-marking each object.
+เปิดให้ทุกคนอ่าน object ได้ผ่าน object ACL ใช้ได้เฉพาะ bucket ที่ยังอนุญาต ACL
+**S3 bucket สมัยใหม่ส่วนใหญ่ไม่อนุญาตแล้ว** และ serve object ที่เป็น public ผ่าน bucket policy
+หรือ CDN แทน ควรตั้งค่าที่ bucket มากกว่าไล่ตั้งทีละ object
 
-## Uploading from an HTTP request
+<a id="uploading-from-an-http-request"></a>
+
+## Upload จาก HTTP request
 
 ```go
+const maxUpload = 10 << 20   // 10 MiB
+
+// ชนิดที่รับ คู่กับนามสกุลที่ service ตั้งให้เอง
+var allowedTypes = map[string]string{
+    "image/png":       ".png",
+    "image/jpeg":      ".jpg",
+    "application/pdf": ".pdf",
+}
+
 func Upload(c core.IHTTPContext) error {
     file, err := c.FormFile("file")
     if err != nil {
         return c.NewError(err, errmsgs.BadRequest)
     }
+    if file.Size > maxUpload {
+        return emsgs.FileTooLarge
+    }
+
     src, err := file.Open()
     if err != nil {
         return c.NewError(err, errmsgs.BadRequest)
     }
     defer src.Close()
 
-    key := "uploads/" + utils.NewUUID() + path.Ext(file.Filename)
-    if err := c.Storage().Put(key, src, core.StoragePutOptions{
-        ContentType: file.Header.Get("Content-Type"),
-    }); err != nil {
-        return err
+    // ดูชนิดจากเนื้อไฟล์ ไม่ใช่จาก header หรือนามสกุลที่ client ส่งมา
+    head := make([]byte, 512)
+    n, err := io.ReadFull(src, head)
+    if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
+        return c.NewError(err, errmsgs.BadRequest)
     }
-    return c.JSON(http.StatusOK, echo.Map{"key": key})
+    contentType := http.DetectContentType(head[:n])
+    ext, ok := allowedTypes[contentType]
+    if !ok {
+        return emsgs.UnsupportedFileType
+    }
+    if _, err := src.Seek(0, io.SeekStart); err != nil {      // ย้อนกลับไปต้นไฟล์ก่อนส่งต่อ
+        return c.NewError(err, errmsgs.InternalServerError)
+    }
+
+    key := "uploads/" + utils.NewUUID() + ext
+    if err := c.Storage().Put(key, src, core.StoragePutOptions{
+        ContentType: contentType,
+        Attachment:  file.Filename,       // ชื่อเดิมอยู่ตรงนี้ ไม่ใช่ใน key
+    }); err != nil {
+        return c.NewError(err, err)
+    }
+    return c.JSON(http.StatusCreated, map[string]any{"key": key})
 }
 ```
-
-Four things that version gets right, and that a hand-rolled one usually does not:
-
-1. **The key is generated.** `file.Filename` is attacker-controlled; two users
-   uploading `cv.pdf` must not collide.
-2. **The reader is closed.** `defer src.Close()`.
-3. **Nothing is buffered.** `src` streams straight through.
-4. **The key is returned**, so the client can reference the object without the
-   service having to guess a URL for it.
-
-### Validating before you store
-
-`emsgs` ในตัวอย่างนี้คือ error ของ service เอง — `FileTooLarge` / `UnsupportedFileType`
-ไม่ได้อยู่ใน `errmsgs` ของ core เพราะข้อจำกัดว่าไฟล์ใหญ่แค่ไหนและชนิดไหนที่รับได้
-เป็นเรื่องของแต่ละ service ([Service Errors](./service-errors.md))
 
 ```go
-const maxUpload = 10 << 20   // 10 MiB
+// body คือไฟล์บวกกรอบของ multipart เพดานจึงต้องกว้างกว่าไฟล์ที่ใหญ่ที่สุดที่รับ
+e.POST("/uploads", h.Upload, core.BodyLimit(maxUpload+1<<20))
+```
 
-if file.Size > maxUpload {
-    return c.NewError(nil, emsgs.FileTooLarge)
-}
+`emsgs` คือ error ของ service เอง — `FileTooLarge` / `UnsupportedFileType` ไม่ได้อยู่ใน `errmsgs` ของ core
+เพราะไฟล์ใหญ่แค่ไหนและชนิดไหนที่รับได้เป็นเรื่องของแต่ละ service ([Service Errors](./service-errors.md))
 
-switch file.Header.Get("Content-Type") {
-case "image/png", "image/jpeg", "application/pdf":
-default:
-    return c.NewError(nil, emsgs.UnsupportedFileType)
+มีห้าเรื่องที่โค้ดข้างบนทำถูก และโค้ดที่เขียนเองมักพลาด:
+
+1. **ชนิดของไฟล์มาจากเนื้อไฟล์** `file.Header.Get("Content-Type")` เป็นแค่สิ่งที่ client อ้าง ถ้าเก็บตามนั้น
+   ใครก็ upload HTML ที่อ้างว่าเป็น `text/html` แล้วให้ service ของเรา serve ให้ (stored XSS)
+2. **generate key เอง** `file.Filename` เป็นค่าที่ผู้โจมตีกำหนดได้ และผู้ใช้สองคนที่ upload
+   `cv.pdf` ต้องไม่ชนกัน นามสกุลก็มาจากตารางของเรา ไม่ใช่จากชื่อไฟล์
+3. **ปิด reader** ด้วย `defer src.Close()`
+4. **ไม่ buffer อะไรเลย** `src` ถูก stream ผ่านไปตรงๆ อ่านเข้า memory แค่ 512 byte
+5. **คืน key กลับไป** client จึงอ้างถึง object ได้ โดยที่ service ไม่ต้องเดา URL ให้
+
+<a id="validating-before-you-store"></a>
+
+### ตรวจก่อนเก็บ
+
+`file.Size` มาจาก multipart parser จึงเป็นขนาดจริง แต่กว่าจะถึงตรงนั้น body ทั้งก้อนก็เข้ามาถึง
+process แล้ว ตัวที่ปฏิเสธได้ก่อนคือ [`core.BodyLimit`](./http.md#ขนาดของ-body) บน route ถ้าไม่ตั้ง route นี้ใช้เพดาน
+10 MB ของทั้ง server ส่วนไฟล์ที่ใหญ่จริงๆ ไม่ต้องให้ผ่าน service เลย ใช้
+[presigned upload](./storage-presign.md#presigned-put-direct-browser-upload)
+
+`http.DetectContentType` รู้จักรูปภาพ, PDF, วิดีโอ และ archive ทั่วไป แต่เห็น `.docx` กับ `.xlsx` เป็น
+`application/zip` และเห็น CSV เป็น `text/plain; charset=utf-8` ชนิดพวกนี้ต้องเปิดดูข้างในเอง หรือรับแบบ
+**ไม่เชื่อชนิดเลย** แล้วบังคับให้ดาวน์โหลดอย่างเดียว:
+
+```go
+core.StoragePutOptions{
+    ContentType: "application/octet-stream",
+    Attachment:  file.Filename,
 }
 ```
 
-`file.Size` comes from the multipart parser, so it is the real size — but the
-whole body has already reached your process by then. To reject earlier, bound the
-request body in middleware (echo's `BodyLimit`), and for genuinely large files
-skip the service entirely with a
-[presigned upload](./storage-presign.md#presigned-put-direct-browser-upload).
+<a id="writing-a-generated-file"></a>
 
-The `Content-Type` header is the client's claim. For anything where the type
-matters, sniff the first 512 bytes with `http.DetectContentType` and compare.
+## เขียนไฟล์ที่ generate ขึ้นมา
 
-## Writing a generated file
-
-Anything that produces bytes can stream into a `Put` without a temporary file, by
-generating on one side of a pipe:
+อะไรก็ตามที่ผลิต byte ออกมา stream เข้า `Put` ได้โดยไม่ต้องมีไฟล์ชั่วคราว
+แค่ generate จากฝั่งหนึ่งของ pipe:
 
 ```go
 pr, pw := io.Pipe()
@@ -186,20 +216,22 @@ if err := ctx.Storage().Put(key, pr, core.StoragePutOptions{
 }
 ```
 
-`CloseWithError` is the part that matters: without it, a generator that fails
-half way produces a truncated object that uploads *successfully*.
+จุดสำคัญคือ `CloseWithError` ถ้าไม่มี ตัว generate ที่ fail กลางทางจะทิ้ง object ที่ขาดครึ่งไว้
+โดยที่ upload *สำเร็จ*
 
-## Uploads and transactions
+<a id="uploads-and-transactions"></a>
 
-An upload cannot be rolled back. When a database write and an upload have to
-agree, the order that fails safest is:
+## Upload กับ transaction
 
-1. upload to a temporary or content-addressed key
-2. commit the row referencing it
-3. (optionally) `Move` it into place
+upload rollback ไม่ได้ ถ้าการเขียน database กับการ upload ต้องตรงกัน
+ลำดับที่ fail แล้วเสียหายน้อยที่สุดคือ:
 
-An orphaned object is a wasted byte, cleaned up by a lifecycle rule. A row
-pointing at an object that was never written is a broken page.
+1. upload ไปที่ key ชั่วคราวหรือ key แบบ content-addressed
+2. commit row ที่อ้างถึง key นั้น
+3. (จะทำหรือไม่ก็ได้) `Move` ไปไว้ที่จริง
+
+object ที่ไม่มีใครอ้างถึงแค่เปลืองที่ และ lifecycle rule เก็บกวาดให้ได้
+แต่ row ที่ชี้ไปยัง object ที่ไม่เคยถูกเขียนคือหน้าเว็บที่พัง
 
 ```go
 tmpKey := "tmp/" + utils.NewUUID()
@@ -216,14 +248,16 @@ if err := repo.Transaction(func(tx *gorm.DB) error {
 }
 ```
 
-Never do the upload *inside* the transaction — see
-[Transactions](./database-transactions.md#what-belongs-inside).
+อย่า upload *ข้างใน* transaction เด็ดขาด ดู
+[Transactions](./database-transactions.md#what-belongs-inside)
 
-## Long uploads and the request context
+<a id="long-uploads-and-the-request-context"></a>
 
-`ctx.Storage()` is bound to the request, so a client that hangs up aborts the
-upload. That is usually right. For an upload that must finish regardless — one
-started by a request but owned by a [job](./jobs.md) — bind another context:
+## Upload ที่ใช้เวลานานกับ context ของ request
+
+`ctx.Storage()` ผูกกับ request ถ้า client ตัดการเชื่อมต่อ upload ก็ถูกยกเลิก ซึ่งปกติก็ถูกแล้ว
+แต่ถ้าเป็น upload ที่ต้องทำให้จบไม่ว่ายังไง เช่น request เป็นคนเริ่มแต่ [job](./jobs.md)
+เป็นเจ้าของ ให้ผูกกับ context อื่น:
 
 ```go
 bg, cancel := context.WithTimeout(context.Background(), 10*time.Minute)

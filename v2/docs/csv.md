@@ -1,8 +1,7 @@
 # CSV
 
-Generic CSV marshal/unmarshal over the standard library's `encoding/csv`.
-Columns come from the `csv:"name"` struct tag (falling back to the field name);
-`csv:"-"` skips a field.
+marshal/unmarshal CSV แบบ generic บน `encoding/csv` ของ standard library
+ชื่อ column มาจาก struct tag `csv:"name"` (ถ้าไม่มีจะใช้ชื่อ field) ส่วน `csv:"-"` คือข้าม field นั้น
 
 ## Marshal
 
@@ -26,14 +25,19 @@ if err := core.CSVMarshal(&buf, rows); err != nil {
 // alice,30,true,2026-07-30T09:30:00Z
 ```
 
-Writing to an HTTP response:
+เขียนลง HTTP response:
 
 ```go
 func Export(c core.IHTTPContext) error {
-    c.Response().Header().Set("Content-Type", "text/csv")   // http.ResponseWriter
-    return core.CSVMarshal(c.Response(), rows)
+    var buf bytes.Buffer
+    if err := core.CSVMarshal(&buf, rows); err != nil {
+        return err          // ยังไม่ได้ส่งอะไรออกไป client จึงได้ error ปกติ
+    }
+    return c.Blob(http.StatusOK, "text/csv; charset=utf-8", buf.Bytes())
 }
 ```
+
+เขียนลง `c.Response()` ตรงๆ ก็ได้ แต่ถ้าพังหลังจากนั้นต้อง[ตัด connection เอง](#export-that-fails-midway)
 
 ## ไฟล์ที่คนเปิดด้วย Excel
 
@@ -52,7 +56,7 @@ export ออกจาก Excel จึงโหลดกลับได้ตร
 
 ## Unmarshal
 
-Columns are matched by header name against the tags. หัวคอลัมน์ที่ struct ไม่รู้จักจะ
+จับคู่คอลัมน์ด้วยชื่อใน header กับ tag หัวคอลัมน์ที่ struct ไม่รู้จักจะ
 ถูกข้าม โดยคอลัมน์ที่เหลือยังเรียงตรงเหมือนเดิม:
 
 ```go
@@ -72,7 +76,10 @@ if err != nil {
 }
 for {
     batch, err := next()
-    if err != nil || len(batch) == 0 {
+    if err != nil {
+        return err          // อย่า break: ไฟล์ที่ขาดจะกลายเป็น "สำเร็จ"
+    }
+    if len(batch) == 0 {
         break
     }
     if err := cw.Write(batch...); err != nil {
@@ -88,6 +95,31 @@ err := core.CSVEach(r, func(row Row) error {
     return importOne(ctx, row)
 })
 ```
+
+<a id="export-that-fails-midway"></a>
+
+### พังกลางทางหลังส่งไปแล้ว
+
+เมื่อ byte แรกออกไปแล้ว status 200 ก็ออกไปแล้วด้วย `return err` จาก handler หลังจากนั้นเปลี่ยนเป็น 500 ไม่ได้
+response จะจบแบบปกติ และผู้ใช้ได้ไฟล์ครึ่งเดียวที่ดูเหมือนครบ ให้ log แล้วตัด connection เพื่อให้ฝั่งรับรู้ว่าโหลดไม่สำเร็จ:
+
+```go
+func Export(c core.IHTTPContext) error {
+    first, err := next()    // query แรกก่อนส่งอะไร database ล่มจึงยังตอบ 500 ได้
+    if err != nil {
+        return err
+    }
+
+    c.Response().Header().Set("Content-Type", "text/csv; charset=utf-8")
+    if err := writeAll(c.Response(), first, next); err != nil {     // loop ข้างบน
+        c.Log().Error("export cut short", "err", err)
+        panic(http.ErrAbortHandler)     // framework ปล่อยผ่านให้ net/http ปิด connection
+    }
+    return nil
+}
+```
+
+ตัวอย่างเต็มพร้อม test: [Export CSV ก้อนใหญ่](../examples/recipes/csv-import-export/README.md)
 
 ## Options
 

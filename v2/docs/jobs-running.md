@@ -29,6 +29,7 @@ limiter นับในโปรเซส, ไม่เก็บ log ลง data
 | `WithLogLimits(l)` | 1000 บรรทัด / 256 KB / ทุก level / tail 50 | เพดานของ log ต่อ run |
 | `WithSlotBackoff(d)` | 2 วินาที | รออีกนานแค่ไหนก่อนลองขอ slot ใหม่ |
 | `WithWorkerID(id)` | uuid 8 ตัวอักษร | ชื่อที่ปรากฏใน `JobRun.WorkerID` |
+| `WithLostRunGrace(d)` | 5 นาที | run ที่ worker ตายไปแล้วต้องเงียบนานเท่าไหร่ก่อนถูกปิด — ค่าติดลบ = ปิดการตรวจ ([Worker ที่ตายกลางทาง](#worker-ที่ตายกลางทาง)) |
 
 `WithWorkerID` คุ้มที่จะตั้งใน Kubernetes ให้เป็นชื่อ pod — `JobRun.WorkerID` จะได้บอก
 ได้ทันทีว่า run ที่ค้างอยู่นั้นอยู่บน pod ไหน
@@ -73,21 +74,23 @@ core.NewJobRunner(app, reg, core.WithQueues("default"), core.WithWorkers(8))
 core.NewJobRunner(app, reg, core.WithQueues("heavy"), core.WithWorkers(2))
 ```
 
-⚠️ **run ที่อยู่ในคิวที่ไม่มี worker ไหนหยิบ จะค้างอยู่ตลอดกาล** โดยไม่มี error — เพิ่ม
+::: warning
+**run ที่อยู่ในคิวที่ไม่มี worker ไหนหยิบ จะค้างอยู่ตลอดกาล** โดยไม่มี error — เพิ่ม
 `Queue: "heavy"` ให้ job แล้วลืมเพิ่มใน `WithQueues` ของ deployment ไหนเลย คืออาการ
 "job ไม่ทำงาน" ที่หาสาเหตุยากที่สุด boot log พิมพ์ทั้ง `queues` ของ runner และ `queue`
 ของแต่ละ job ไว้ให้เทียบกันด้วยเหตุผลนี้
+:::
 
 ### เมื่อชนเพดาน: สามนโยบาย
 
-| policy | what happens | use it for |
+| นโยบาย | เกิดอะไรขึ้น | ใช้กับ |
 |---|---|---|
-| `ConcurrencyEnqueue` *(default)* | waits its turn, nothing is lost | ordinary work |
-| `ConcurrencySkip` | finishes as `skipped` | **anything on a short schedule** |
-| `ConcurrencyReplace` | cancels the older run and takes over | "latest wins" rebuilds |
+| `ConcurrencyEnqueue` *(default)* | รอคิวของมัน ไม่มีอะไรหาย | งานทั่วไป |
+| `ConcurrencySkip` | จบเป็น `skipped` | **ทุกอย่างที่ตั้งเวลาถี่ๆ** |
+| `ConcurrencyReplace` | ยกเลิก run ที่เก่ากว่าแล้วทำแทน | งาน rebuild ที่ "ตัวล่าสุดชนะ" |
 
-> A frequent cron job with `Enqueue` is the classic trap: if a run takes longer
-> than the interval, the queue grows forever. Use `Skip` there.
+> cron job ที่ถี่แล้วใช้ `Enqueue` คือหลุมพรางคลาสสิก: ถ้า run หนึ่งใช้เวลานานกว่า
+> ช่วงห่างของรอบ คิวจะยาวขึ้นไม่มีวันหมด กรณีนั้นให้ใช้ `Skip`
 
 ภายใต้ `ConcurrencyEnqueue` run ที่ยังไม่ได้ slot จะกลับไปรอในคิวแล้วลองใหม่ทุก
 `WithSlotBackoff` (default 2 วินาที) — ปรับให้ยาวขึ้นถ้ามี job ที่รอ slot นานๆ จนการ
@@ -117,8 +120,8 @@ core.JobDef{Backoff: func(attempt int) time.Duration {
 ```
 
 ที่ต้องคิดก่อนตั้ง `MaxAttempts > 1`: **run ถูกส่งถึงอย่างน้อยหนึ่งครั้ง (at-least-once)**
-worker ที่ตายกลางทางทำให้ run กลับเข้าคิวได้ handler จึงต้อง idempotent อยู่ดี ไม่ว่าจะ
-ตั้ง retry ไว้เท่าไหร่
+run ที่ถูก shutdown ขัดกลางทางกลับเข้าคิวแล้วเริ่มใหม่ตั้งแต่ต้น handler จึงต้อง idempotent อยู่ดี ไม่ว่าจะ
+ตั้ง retry ไว้เท่าไหร่ และ `MaxAttempts` ใช้กับ**ทุก**ความล้มเหลว รวมถึง parameter ที่ผิด ซึ่งลองกี่ครั้งก็ผิดเหมือนเดิม
 
 ## Timeout กับ StopGrace
 
@@ -192,18 +195,42 @@ INFO job run interrupted by shutdown, returned to the queue job=import run_id=�
 ก็ได้ — อีกเหตุผลที่ handler ต้อง idempotent และเป็นเหตุผลที่ job ยาวๆ ควรแบ่งเป็นช่วง
 ที่บันทึกความคืบหน้าไว้ ไม่ใช่ทำรวดเดียวสามชั่วโมง
 
-⚠️ ใช้ in-memory queue อยู่ **run ที่กลับเข้าคิวจะหายไปพร้อม process** ความปลอดภัยตรง
+::: warning
+ใช้ in-memory queue อยู่ **run ที่กลับเข้าคิวจะหายไปพร้อม process** ความปลอดภัยตรง
 นี้มาจากการเปลี่ยนไปใช้ [SQL backend](./jobs-store.md)
+:::
+
+## Worker ที่ตายกลางทาง
+
+shutdown ปกติคืน run กลับเข้าคิวให้เอง แต่ pod ที่ถูก OOM kill หรือ node ที่หายไป ไม่มี
+โอกาสเขียนอะไรเลย แถวใน database จึงค้างเป็น `running` และทุก trigger ที่ใช้ `IdemKey`
+เดียวกันจะได้ run ที่ตายแล้วกลับไปแทนที่จะเริ่มใหม่
+
+runner หา run แบบนี้ให้ตอน `Start()` และทุกหนึ่งนาทีหลังจากนั้น run ถือว่าหายเมื่อครบทั้งสองข้อ:
+
+- เลย `Timeout` + `StopGrace` ของ job + `WithLostRunGrace` นับจากเวลาเริ่ม (เลยจุดนั้นไปแล้ว
+  runner เองก็เลิกรอ handler จึงไม่มีทางมี worker ที่ยังทำงานอยู่จริง)
+- ไม่มีการเขียนแถวนั้นเลยตลอดช่วง `WithLostRunGrace`
+
+มันถูกปิดเป็น `failed` พร้อม code `JOB_WORKER_LOST` และ log `Error` (ขึ้น Sentry) หรือเป็น
+`canceled` ถ้ามีคนสั่งยกเลิกไว้ก่อนแล้ว
+
+**ไม่ถูกส่งกลับเข้าคิว** แม้ `MaxAttempts` จะยังเหลือ เพราะไม่มีใครรู้ว่า handler ทำไปถึงไหน
+รอบถัดไปของ schedule จะรันตามปกติ หรือกด Replay เองเมื่อรู้ว่าปลอดภัย
+
+- runner ปิดเฉพาะ job ที่**ตัวเอง**ลงทะเบียนไว้ เพราะต้องรู้ `Timeout` ของมัน
+- หลาย replica หาพร้อมกันได้ การปิดเป็น UPDATE เดียวที่มีเงื่อนไข run หนึ่งจึงถูกปิดครั้งเดียว
+- service ที่มีตัวเก็บกวาดของตัวเองอยู่แล้ว ปิดอันนี้ด้วย `core.WithLostRunGrace(-1)`
 
 ## Cluster-wide limits
 
-Everything above assumes a single replica, where in-process concurrency limits
-are exactly correct. Running several replicas means replacing implementations,
-not rewriting jobs — handlers and job definitions do not change.
+ทุกอย่างข้างบนคิดบน replica เดียว ซึ่ง concurrency limit ที่นับในโปรเซสถูกต้องพอดี
+พอรันหลาย replica สิ่งที่ต้องทำคือเปลี่ยน implementation ไม่ใช่เขียน job ใหม่ —
+handler และนิยามของ job ไม่ต้องเปลี่ยน
 
-The default limiter counts in this process, so `MaxConcurrent: 1` quietly means
-"one run per pod": three replicas, three settlement runs. Counting in redis
-instead makes the limit mean what it says.
+limiter ที่เป็น default นับเฉพาะในโปรเซสนี้ `MaxConcurrent: 1` จึงแปลว่า
+"หนึ่ง run ต่อ pod" แบบเงียบๆ: สาม replica ก็ settlement สาม run
+ย้ายไปนับใน redis แล้ว limit จะมีความหมายตรงตามที่เขียน
 
 ```go
 lim, err := core.NewRedisLimiter(app)
@@ -213,15 +240,13 @@ if err != nil {
 runner := core.NewJobRunner(app, reg, core.WithJobLimiter(lim))
 ```
 
-It uses the cache you already configured (`CACHE_*`) — no new infrastructure, and
-nothing to migrate. Both limits go through it: `JobDef.MaxConcurrent` and
-`WithQueueLimit`.
+มันใช้ cache ที่ตั้งค่าไว้แล้ว (`CACHE_*`) — ไม่ต้องมี infrastructure ใหม่ และไม่มีอะไรต้อง migrate
+limit ทั้งสองตัวผ่านมันหมด: `JobDef.MaxConcurrent` และ `WithQueueLimit`
 
-A slot is held on a **lease** that the limiter renews while the run lasts. That is
-what makes it safe to kill a pod: the slot is released by the holder falling
-silent, so a crash cannot wedge a singleton job, and no cleanup job is needed.
-Leases are timed by redis's own clock, not the caller's, so replicas whose clocks
-disagree still agree on who holds what (needs redis 5 or newer).
+slot ถือไว้ด้วย **lease** ที่ limiter ต่ออายุให้ตลอดเวลาที่ run ยังทำงาน จึงฆ่า pod ได้อย่างปลอดภัย:
+slot ถูกปล่อยเมื่อผู้ถือเงียบไป crash จึงทำให้ job แบบ singleton ค้างไม่ได้
+และไม่ต้องมี job คอยเก็บกวาด เวลาของ lease นับจากนาฬิกาของ redis ไม่ใช่ของผู้เรียก
+replica ที่นาฬิกาไม่ตรงกันจึงยังเห็นตรงกันว่าใครถืออะไรอยู่ (ต้องใช้ redis 5 ขึ้นไป)
 
 ```go
 core.NewRedisLimiter(app,
@@ -231,19 +256,19 @@ core.NewRedisLimiter(app,
 )
 ```
 
-Two things worth knowing before you deploy it:
+สองเรื่องที่ควรรู้ก่อน deploy:
 
-- **It refuses to build without redis** rather than falling back to counting in
-  one process. A `MaxConcurrent: 1` job that silently runs once per replica is the
-  bug this exists to prevent, so the misconfiguration is a boot error. On a single
-  replica, keep the default `core.NewInProcessLimiter()`.
-- **A redis outage counts as "no slot free"**, never as "go ahead". Under the
-  default `ConcurrencyEnqueue` the run simply comes back after the slot backoff,
-  so an outage delays work. Under `ConcurrencySkip` the same outage skips runs —
-  the log line says which.
+- **ไม่มี redis ก็สร้างไม่ผ่าน** ไม่แอบถอยไปนับในโปรเซสเดียวให้ job ที่ตั้ง
+  `MaxConcurrent: 1` แล้วรัน replica ละครั้งแบบเงียบๆ คือบั๊กที่ตัวนี้มีไว้กันโดยตรง
+  config ที่ผิดจึงเป็น error ตั้งแต่ boot ถ้ามี replica เดียว ใช้ default
+  `core.NewInProcessLimiter()` ต่อไปได้เลย
+- **redis ล่มนับเป็น "ไม่มี slot ว่าง"** ไม่มีวันนับเป็น "ไปต่อได้" ภายใต้ default
+  `ConcurrencyEnqueue` run แค่กลับมาลองใหม่หลัง slot backoff ผลคืองานช้าลง
+  แต่ภายใต้ `ConcurrencySkip` redis ล่มแบบเดียวกันจะทำให้ run ถูก skip —
+  บรรทัด log บอกว่าเป็นกรณีไหน
 
-By default each service's limits are its own, namespaced by its cache prefix.
-`WithLimiterPrefix` is how two services that run the same job count as one.
+โดย default limit ของแต่ละ service แยกกัน ตาม namespace ที่ได้จาก cache prefix ของตัวเอง
+ถ้าสอง service รัน job เดียวกันและอยากให้นับรวมกัน ใช้ `WithLimiterPrefix`
 
 `ILimiter` เป็น interface สองเมธอด (`Acquire` / `Count`) — backend อื่นเขียนเองได้
 ถ้าจำเป็น แต่ทั้ง redis และ in-process ครอบคลุมกรณีที่เจอจริงเกือบทั้งหมด

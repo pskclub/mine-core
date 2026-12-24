@@ -13,10 +13,10 @@ import (
 // getting it wrong is what turns a deploy into a burst of 500s and half-finished
 // jobs. Runner owns that sequence:
 //
-//	1. BeforeStop hooks       leave the load balancer before draining, not during
-//	2. stop the scheduler     a tick now would queue a run about to be cancelled
-//	3. drain the job runner   runs already in flight get to finish
-//	4. drain services + HTTP  in-flight requests get to answer
+//	1. drain HTTP             no new connections, in-flight requests get to answer
+//	2. BeforeStop hooks       no more requests, everything else still running
+//	3. stop the scheduler     a tick now would queue a run about to be cancelled
+//	4. drain jobs + services  runs already in flight get to finish
 //	5. app.Shutdown()         ★ the only place pools are closed
 //	6. AfterStop hooks        the last thing before the process exits
 //
@@ -24,13 +24,13 @@ import (
 // turns a clean shutdown into exactly the errors it was meant to avoid.
 
 const (
-	// drainTimeout bounds steps 2–4. It MUST be lower than the orchestrator's
-	// own grace period — Kubernetes' terminationGracePeriodSeconds, which
-	// defaults to 30s — or the process is killed mid-drain and none of the
-	// ordering above ever happens. Set it above the longest request you expect
-	// and below that ceiling; 20s against a 30s grace period leaves room for
-	// step 5.
-	drainTimeout = 20 * time.Second
+	// drainTimeout bounds step 1, and then steps 2–4 together: it is counted
+	// twice. drainTimeout*2 + closeTimeout MUST be lower than the
+	// orchestrator's own grace period — Kubernetes'
+	// terminationGracePeriodSeconds, which defaults to 30s — or the process is
+	// killed mid-drain and none of the ordering above ever happens. 10s twice
+	// plus 5s leaves room to spare; raise the grace period before raising these.
+	drainTimeout = 10 * time.Second
 	// closeTimeout bounds step 5 only. Closing pools is fast; this exists so a
 	// broker that has already gone away cannot hold the process open forever.
 	closeTimeout = 5 * time.Second
@@ -41,13 +41,14 @@ func run(app *core.App, r role) error {
 		core.WithDrainTimeout(drainTimeout),
 		core.WithCloseTimeout(closeTimeout),
 
-		// BeforeStop runs while everything is still serving. That is the point:
-		// deregistering here means traffic stops arriving *before* the drain
-		// begins rather than throughout it, so the drain has a finite amount of
-		// work to finish instead of a moving target.
+		// BeforeStop runs once HTTP has drained and before the scheduler, the
+		// consumers and the jobs stop. The pools are still open, so this is the
+		// place to flush what requests left behind. It is too late to leave a
+		// load balancer or to close long-lived streams: for that, catch the
+		// signal yourself and cancel RunContext's context afterwards.
 		core.BeforeStop(func(ctx context.Context) error {
-			app.Log().Info("deregistering from service discovery")
-			return nil // a real one would call the registry, respecting ctx
+			app.Log().Info("requests drained, flushing buffers")
+			return nil // a real one would write them out, respecting ctx
 		}),
 
 		// AfterStop runs once the pools are closed, so it must not touch any of
@@ -69,7 +70,7 @@ func run(app *core.App, r role) error {
 		// both, and RunJobs gets the same JobRunner the scheduler feeds. Passing
 		// only the scheduler would stop the ticking and then close the pools
 		// underneath runs that were still executing; passing both is what makes
-		// step 3 wait for them.
+		// step 4 wait for them.
 		opts = append(opts, core.RunScheduler(sc), core.RunJobs(sc.Runner()))
 	}
 

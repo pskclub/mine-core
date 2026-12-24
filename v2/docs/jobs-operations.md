@@ -41,7 +41,7 @@ run, err := runner.Trigger(ctx, "report", params, core.TriggerOptions{
 | `MaxAttempts` | run เดียวที่อยากให้ retry (หรือไม่ retry) ต่างจากนิยาม |
 | `CaptureLogs` | "รันทีนี้ขอ log เต็ม" — escape hatch ของ operator |
 
-`IdemKey` คือคำตอบของปุ่มที่ถูกกดสองครั้ง และของ webhook ที่ปลายทางส่งซ้ำ ตั้งให้เป็น
+`IdemKey` คือคำตอบของปุ่มที่ถูกกดสองครั้ง: trigger ครั้งที่สองได้ run เดิมกลับไป (params ใหม่ไม่ถูกใช้) ตั้งให้เป็น
 สิ่งที่**อธิบายงาน** ไม่ใช่ค่าที่สุ่มใหม่ทุกครั้ง:
 
 ```go
@@ -52,8 +52,18 @@ IdemKey: fmt.Sprintf("settle:%s", date.Format("2006-01"))
 IdemKey: uuid.NewString()
 ```
 
+::: warning
+**`IdemKey` กันซ้ำเฉพาะตอนที่ run เดิมยัง `queued` หรือ `running`** พอ run นั้นจบ ไม่ว่าสำเร็จหรือ fail
+trigger ด้วย key เดิมจะสร้าง run ใหม่ และสอง request ที่เข้ามาพร้อมกันพอดีอาจได้คนละ run เพราะเป็นการเช็กแล้วค่อยเขียน
+
+webhook ที่ถูกส่งซ้ำในอีกสิบนาที หรืองานที่ทำสองครั้งไม่ได้เลย (ตัดเงิน, ส่งเมล) จึงต้องมีแถวที่ unique ใน database
+ให้ handler ของ job เช็กเองด้วย ดูตัวอย่างที่
+[รับ webhook](../examples/recipes/webhook-receiver/README.md)
+:::
+
 error ที่เป็นไปได้: `404 JOB_NOT_FOUND` (ไม่มี job ชื่อนี้ใน process นี้),
-`409 JOB_PAUSED`, และ error จาก store
+`409 JOB_PAUSED`, และ error จาก store ส่วน **parameter ที่ผิดไม่ใช่ error ของ `Trigger`** มันสร้าง run
+ที่ไป fail ตอนถูกหยิบ ([Parameters](./jobs-defining.md#parameters))
 
 ### รอผลลัพธ์
 
@@ -69,7 +79,7 @@ done, err := runner.Wait(ctx, runID)                       // รอ run ที�
 ## ดูสถานะ
 
 ```go
-run, _ := runner.Run(ctx, runID)                    // run เดียว
+run, err := runner.Run(ctx, runID)                  // run เดียว: ไม่มี id นี้ → 404 JOB_RUN_NOT_FOUND
 page, _ := runner.Runs(ctx, core.JobRunFilter{
     JobName:  "report",
     Statuses: []core.RunStatus{core.RunFailed},
@@ -95,7 +105,7 @@ c.SetResult(map[string]any{"rows": n})
 `SetResult` รับอะไรก็ได้ที่ marshal เป็น JSON ได้ — ถ้า marshal ไม่ได้ จะได้ warning ใน
 log แทนที่จะทำให้ run พัง
 
-## หยุด: สามอย่างที่ไม่เหมือนกัน
+## หยุด run: Cancel, Pause และ Stop
 
 ```go
 runner.Cancel(ctx, runID, by, reason)  // one run
@@ -104,9 +114,8 @@ runner.Resume("report")                // undo
 runner.Stop(shutdownCtx)               // the process: drain, then requeue
 ```
 
-A **queued** run is pulled out of the queue and never starts. A **running** one
-is asked to stop — and because Go cannot kill a goroutine, your handler has to
-cooperate:
+run ที่ **queued** อยู่จะถูกดึงออกจากคิวและไม่ได้เริ่มเลย ส่วน run ที่ **running** อยู่
+จะถูกขอให้หยุด — และเพราะ Go ฆ่า goroutine ไม่ได้ handler จึงต้องให้ความร่วมมือ:
 
 ```go
 for _, item := range items {
@@ -117,40 +126,40 @@ for _, item := range items {
 }
 ```
 
-Everything that goes through the context (DB, cache, HTTP, MQ) is cancelled for
-you; only your own loops need the check. A handler that ignores it is recorded as
-canceled after `StopGrace` and abandoned, with a warning — it will not pin a
-worker forever.
+ทุกอย่างที่ผ่าน context (DB, cache, HTTP, MQ) ถูกยกเลิกให้เอง ที่ต้องเช็คมีแค่ loop
+ที่เขียนเอง handler ที่ไม่สนใจจะถูกบันทึกเป็น canceled หลังครบ `StopGrace`
+แล้วปล่อยทิ้งพร้อม warning — มันจึงยึด worker ไว้ตลอดกาลไม่ได้
 
-On shutdown, runs that do not finish in time go **back on the queue**. They are
-not failures; they never got the chance to fail.
+ตอน shutdown run ที่จบไม่ทันจะ **กลับเข้าคิว** ไม่นับว่า fail
+เพราะมันยังไม่ทันมีโอกาสได้ fail
 
 **Pause** หยุดที่ต้นทาง: job ที่ pause อยู่จะไม่ถูก schedule และ `Trigger` จะได้
 `409 JOB_PAUSED` — แต่ run ที่อยู่ในคิวแล้วยังเดินต่อจนจบ ใช้ตอนที่ปลายทางล่มและอยาก
 หยุดเลือดก่อนโดยไม่ต้อง deploy
 
-⚠️ **สถานะ pause อยู่ใน registry ของโปรเซส ไม่ได้อยู่ใน database** — pause บน pod หนึ่ง
+::: warning
+**สถานะ pause อยู่ใน registry ของโปรเซส ไม่ได้อยู่ใน database** — pause บน pod หนึ่ง
 ไม่มีผลกับ pod อื่น และหายไปเมื่อ restart ถ้าต้องการ pause ทั้ง cluster ให้เก็บ flag ไว้
 เองแล้วเช็คใน handler หรือ pause ทุก replica ผ่าน admin API ของแต่ละตัว
+:::
 
 ## Retry, replay, idempotency
 
-Four ideas people all call "run it again":
+สี่อย่างที่คนเรียกรวมกันว่า "รันใหม่":
 
-| | who does it | result |
+| | ใครเป็นคนทำ | ผลลัพธ์ |
 |---|---|---|
-| **Retry** | the runner, after a failure, while `MaxAttempts` remain | same run, next attempt |
-| **Replay** | a person, on a *finished* run | a **new** run, linked via `ReplayOf`/`RootID` |
-| **Cancel** | a person, on an unfinished run | `canceled` |
-| **IdemKey** | you, at trigger time | no duplicate run gets created |
+| **Retry** | runner ทำหลัง fail ขณะที่ `MaxAttempts` ยังเหลือ | run เดิม attempt ถัดไป |
+| **Replay** | คน ทำกับ run ที่ *จบแล้ว* | run **ใหม่** ที่โยงกันด้วย `ReplayOf`/`RootID` |
+| **Cancel** | คน ทำกับ run ที่ยังไม่จบ | `canceled` |
+| **IdemKey** | คนเรียก ตอน trigger | ได้ run เดิมกลับไป ถ้ามันยังไม่จบ |
 
 ```go
 runner.Replay(ctx, oldRunID, core.ReplayOptions{By: user})           // same params
 runner.Replay(ctx, oldRunID, core.ReplayOptions{Params: newParams})  // fixed input
 ```
 
-Replay always creates a new record — history is never overwritten. Jobs that are
-dangerous to repeat opt out:
+replay สร้าง record ใหม่เสมอ — ไม่มีการเขียนทับประวัติ job ที่ทำซ้ำแล้วอันตรายปิดไว้ได้:
 
 ```go
 core.JobDef{Name: "payout", Replayable: core.BoolPtr(false)}   // replay → 403
@@ -163,20 +172,22 @@ core.JobDef{Name: "payout", Replayable: core.BoolPtr(false)}   // replay → 403
 repository.New[core.JobRun](ctx).Where("root_id = ?", rootID).Order("created_at").FindAll()
 ```
 
-Runs are delivered **at least once** (a worker can die and the run comes back):
-handlers must be idempotent.
+run ถูกส่งถึง **อย่างน้อยหนึ่งครั้ง (at least once)** (run ที่ถูก deploy ขัดกลางทางกลับเข้าคิวแล้วเริ่มใหม่)
+handler จึงต้อง idempotent
 
-## Logs — off by default
+<a id="logs-—-off-by-default"></a>
 
-Persisted logs are the most expensive part of the system. One run is one row; its
-logs are N. A job running every 30s that logs 20 lines writes ~1.7M rows a month
-by itself. So `LogOff` is the default.
+## Logs — ปิดไว้เป็น default
 
-Off does not mean blind. Under `LogOff` you still get:
+log ที่เก็บลง database คือส่วนที่แพงที่สุดของระบบ หนึ่ง run คือหนึ่งแถว แต่ log ของมันคือ N แถว
+job ที่รันทุก 30s และ log 20 บรรทัด ตัวเดียวก็เขียนราว 1.7M แถวต่อเดือน
+`LogOff` จึงเป็น default
 
-- the lines on stdout, tagged with `job` / `run_id` / `attempt`
-- **live tailing** while the run is in flight
-- the **last ~50 lines attached to `JobRun.Error`** when a run fails
+ปิดแล้วไม่ได้แปลว่ามองไม่เห็นอะไร ภายใต้ `LogOff` ยังได้:
+
+- บรรทัด log บน stdout ที่ติด `job` / `run_id` / `attempt` ให้
+- **live tail** ระหว่างที่ run ยังทำงานอยู่
+- **ราว 50 บรรทัดสุดท้ายที่ติดไปกับ `JobRun.Error`** เมื่อ run fail
 
 ```go
 core.NewJobRunner(app, reg,
@@ -188,17 +199,17 @@ core.JobDef{Name: "sync",       Logs: core.LogPolicyPtr(core.LogOnFailure)}
 core.JobDef{Name: "settlement", Logs: core.LogPolicyPtr(core.LogAlways)}
 ```
 
-| policy | cost | when |
+| นโยบาย | ค่าใช้จ่าย | ใช้เมื่อ |
 |---|---|---|
-| `LogOff` | none | the default |
-| `LogOnFailure` | only failed runs | **start here** — successful runs are free |
-| `LogAlways` | every line | important, infrequent jobs |
+| `LogOff` | ไม่มี | เป็น default |
+| `LogOnFailure` | เฉพาะ run ที่ fail | **เริ่มจากตัวนี้** — run ที่สำเร็จไม่เสียอะไรเลย |
+| `LogAlways` | ทุกบรรทัด | job สำคัญที่ไม่ได้รันบ่อย |
 
 `LogLimits` คือเพดานต่อหนึ่ง run: `MaxLines` (1000), `MaxBytes` (256 KB),
 `MinLevel` (`debug` = ทุกบรรทัด) และ `TailLines` (50) ซึ่งคือจำนวนบรรทัดท้ายที่ติดไปกับ
 `JobRun.Error` ตอน fail แม้จะปิด log ไว้
 
-One run at a time can ask for more — the operator's escape hatch:
+ขอ log เพิ่มเฉพาะ run เดียวก็ได้ — escape hatch ของ operator:
 
 ```go
 runner.Trigger(ctx, "sync", nil, core.TriggerOptions{
@@ -206,7 +217,7 @@ runner.Trigger(ctx, "sync", nil, core.TriggerOptions{
 })
 ```
 
-Reading them:
+อ่าน log กลับมา:
 
 ```go
 entries, _ := runner.Logs(ctx, runID, afterSeq, 200)   // persisted, paged by seq
@@ -225,11 +236,11 @@ defer stop()
 core.JobDef{RetainRuns: 365 * 24 * time.Hour, RetainLogs: 30 * 24 * time.Hour}
 ```
 
-Keep logs for less time than runs: the statistics are worth keeping, the chatter
-is not. Register the purge on a schedule:
+เก็บ log ให้สั้นกว่า run: สถิติคุ้มที่จะเก็บ ส่วนรายละเอียดจุกจิกไม่คุ้ม
+ลงทะเบียนการ purge ไว้ตามเวลา:
 
 ```go
-sc.Add(core.JobDef{Name: "core.job.purge", Schedule: core.Cron("0 3 * * *")},
+sc.Add(core.JobDef{Name: "core.job.purge", Schedule: core.CronIn(bangkok, "0 3 * * *")},
     func(c core.ICronjobContext) error {
         _, err := runner.Purge(c)
         return err
@@ -241,11 +252,11 @@ query หน้า admin ช้าจนใช้ไม่ได้ ตั้ง
 
 ## Admin API
 
-The runner exposes everything an operator UI needs, so the HTTP layer stays in
-your service, where your authentication lives. A complete example is in
-[`examples/jobs/08_http_admin.go`](../examples/jobs/08_http_admin.go): list jobs
-(with their parameter schema), run, pause/resume, list runs, read or stream logs,
-cancel, replay.
+runner เปิดทุกอย่างที่ UI ของ operator ต้องใช้ไว้ให้แล้ว ชั้น HTTP จึงอยู่ใน service ของเรา
+ซึ่งเป็นที่ที่ authentication อยู่ ตัวอย่างเต็มอยู่ใน
+[`examples/jobs/08_http_admin.go`](../examples/jobs/08_http_admin.go): แสดงรายการ job
+(พร้อม schema ของ parameter), สั่งรัน, pause/resume, แสดงรายการ run, อ่านหรือ stream log,
+ยกเลิก และ replay
 
 โครงที่ mapping ตรงไปตรงมา:
 
@@ -261,8 +272,8 @@ cancel, replay.
 | `POST /runs/:id/cancel` | `runner.Cancel(...)` |
 | `POST /runs/:id/replay` | `runner.Replay(...)` |
 
-> **These endpoints run arbitrary business jobs.** Mount them behind real
-> authentication — never on a public path.
+> **endpoint พวกนี้รัน job ของธุรกิจได้ทุกตัว** ต้องอยู่หลัง authentication ที่ใช้งานจริง —
+> ห้ามเปิดไว้บน path สาธารณะเด็ดขาด
 
 การ trigger job จากหน้า admin คือการรันโค้ดฝั่ง server ตามชื่อที่ผู้ใช้ส่งมา — ปฏิบัติกับ
 มันเหมือน endpoint ที่อันตรายที่สุดใน service ดู [Security](./security.md#_9-jobs-admin-api)

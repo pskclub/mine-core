@@ -92,3 +92,16 @@ func TestMapPage_onAnEmptyPage(t *testing.T) {
 
 	assert.Nil(t, MapPage[int, string](nil, nil), "nothing to map")
 }
+
+func TestPageOptions_defaultOrder(t *testing.T) {
+	assert.Equal(t, []string{"created_at desc", "id desc"},
+		(*PageOptions)(nil).DefaultOrder("created_at desc", "id desc").OrderBy, "a caller with no options still gets an order")
+
+	asked := &PageOptions{Q: "x", Limit: 5, Page: 2, OrderBy: []string{"name asc"}}
+	assert.Equal(t, []string{"name asc"}, asked.DefaultOrder("id desc").OrderBy, "what the client asked for wins")
+
+	silent := &PageOptions{Q: "x", Limit: 5, Page: 2}
+	got := silent.DefaultOrder("id desc")
+	assert.Equal(t, &PageOptions{Q: "x", Limit: 5, Page: 2, OrderBy: []string{"id desc"}}, got)
+	assert.Empty(t, silent.OrderBy, "one PageOptions may drive two queries, each with its own default")
+}

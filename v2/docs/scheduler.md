@@ -1,21 +1,25 @@
 # Scheduler (Cron Jobs)
 
-`core.Scheduler` wraps [gocron v2](https://github.com/go-co-op/gocron). Each run
-gets a fresh `ICronjobContext` (a full `IContext` in `ModeCron`), a panic is
-turned into a logged error (never crashes the scheduler), and failures are logged.
+`core.Scheduler` ห่อ [gocron v2](https://github.com/go-co-op/gocron) ไว้ แต่ละ run
+ได้ `ICronjobContext` ใหม่ (คือ `IContext` เต็มตัวใน `ModeCron`) panic จะถูกแปลงเป็น error
+ที่ log ไว้ (ไม่มีวันทำให้ scheduler ล้ม) และทุกความล้มเหลวจะถูก log
 
-> A tick **queues** a run rather than calling the handler directly, so every
-> scheduled job also gets a status record, retries, concurrency limits and
-> cancellation. The API on this page is unchanged — see [jobs.md](./jobs.md) for
-> manual triggers, parameters, queueing, status and logs.
+> tick หนึ่งครั้งคือการ **เข้าคิว** run หนึ่งตัว ไม่ได้เรียก handler ตรงๆ job ตาม schedule ทุกตัว
+> จึงได้บันทึกสถานะ, retry, เพดานการรันพร้อมกัน และการ cancel ไปด้วย
+> API ในหน้านี้เหมือนเดิม — ดู [jobs.md](./jobs.md) เรื่องการสั่งรันเอง, พารามิเตอร์,
+> การเข้าคิว, สถานะ และ log
 
 ## Setup
 
 ```go
-sc, err := core.NewScheduler(app)
+bangkok, err := time.LoadLocation("Asia/Bangkok")
 if err != nil { panic(err) }
 
-sc.AddByCron("nightly-report", "0 2 * * *", SendReport)   // 5/6-field cron
+// ตั้ง timezone ไว้ตั้งแต่แรก ไม่งั้น "0 2 * * *" คือตี 2 ของ container ซึ่งมักเป็น UTC
+sc, err := core.NewScheduler(app, core.WithSchedulerLocation(bangkok))
+if err != nil { panic(err) }
+
+sc.AddByCron("nightly-report", "0 2 * * *", SendReport)   // 5 field; มีวินาทีด้วยใช้ core.CronWithSeconds
 sc.AddByDuration("heartbeat", 30*time.Second, Heartbeat)
 
 sc.Start()          // non-blocking
@@ -24,7 +28,7 @@ defer sc.Stop()     // graceful shutdown
 
 ## A job
 
-A job is a `func(c core.ICronjobContext) error` — it has every capability:
+job คือ `func(c core.ICronjobContext) error` — ใช้ความสามารถได้ครบทุกอย่าง:
 
 ```go
 func SendReport(c core.ICronjobContext) error {
@@ -89,15 +93,16 @@ UTC แล้วแจ้ง missed run ทุกวันที่ job รั�
 
 ## Behaviour
 
-- **Fresh context per run** — `ModeCron`, independent of any request.
-- **Panic safety** — a panicking job returns an error (with stack) instead of
-  taking down the scheduler.
-- **Errors logged** — a non-nil return is logged with the job name.
-- Invalid cron expressions are rejected by `AddByCron` at registration time.
+- **context ใหม่ทุก run** — เป็น `ModeCron` ไม่ผูกกับ request ไหน
+- **panic ไม่ล้มทั้ง scheduler** — job ที่ panic จะคืนเป็น error (พร้อม stack) แทนที่จะพา
+  scheduler ล่มไปด้วย
+- **error ถูก log ให้** — ค่าที่คืนมาไม่ใช่ nil จะถูก log พร้อมชื่อ job
+- cron expression ที่ผิดจะถูก `AddByCron` ปฏิเสธตั้งแต่ตอนลงทะเบียน
 - **หนึ่ง scheduler ต่อ cluster** — ทุก process ที่รัน scheduler ยิงทุก tick เอง และ run
   ที่สร้างจาก tick ไม่มี `IdemKey` ดังนั้น N replica = N run ต่อ tick ให้ role ที่รัน
-  scheduler มี replica เดียวเสมอ (scale `api` แทน) หรือล็อกเองใน job ด้วย
-  `core.WithLock` — ดู [Lifecycle & roles](./lifecycle.md)
+  scheduler มี replica เดียวเสมอ (scale `api` แทน) — ดู [Lifecycle & roles](./lifecycle.md)
+  `core.WithLock` อย่างเดียวไม่พอ เพราะมันกันแค่การรันพร้อมกัน ถ้าต้องรันหลาย replica จริงๆ ดู
+  [cron ที่ห้ามรันซ้ำในรอบเดียวกัน](./cache-locks.md#cron-once-per-tick)
 - **Timezone** — default คือของ process, `WithSchedulerLocation` ตั้งทั้งก้อน,
   `CronIn` ทับเป็นราย job (ดูหัวข้อข้างบน)
 

@@ -4,14 +4,16 @@
 ที่ใช้กันอยู่: schema มี source of truth เดียวอยู่นอก Go, GORM model *อธิบาย*
 ตารางที่ migration สร้างไว้แล้ว
 
-## ทำไมไม่ใช่ `AutoMigrate` {#why-not-automigrate}
+<a id="why-not-automigrate"></a>
+
+## ทำไมไม่ใช่ `AutoMigrate`
 
 `AutoMigrate` เดา schema จาก struct — สะดวกมากตอนเริ่ม และเป็นหนี้ที่ทบทุกเดือน:
 
 | ปัญหา | ผลที่เกิด |
 |---|---|
 | ไม่ลบ column / ไม่เปลี่ยน type / ไม่ rename | schema จริงกับที่คิดว่ามีค่อยๆ ห่างกัน |
-| ไม่มี partial index, check constraint, extension, trigger | index ที่ตั้งใจไว้ไม่เคยถูกสร้าง |
+| ไม่มี extension, trigger, view และไม่สร้าง partial index หรือ check constraint ให้ถ้าไม่ได้ประกาศใน tag | index ที่ตั้งใจไว้ไม่เคยถูกสร้าง |
 | ไม่มีลำดับและไม่มี rollback | deploy สองตัวพร้อมกัน = แข่งกันแก้ schema |
 | ไม่มี data migration | backfill ต้องทำมือ นอกสายตาของ history |
 | รันตอน process start | pod ที่ scale ขึ้นพร้อมกันแก้ schema พร้อมกัน |
@@ -91,10 +93,12 @@ func options(extra ...coretest.Option) []coretest.Option {
 production รัน — constraint ที่โค้ดขัดแย้งด้วยจึงพังที่นี่ ไม่ใช่ที่ staging
 (บน sqlite มันถูกข้ามไป เพราะ dialect ไม่รับ)
 
-⚠️ sqlite ไม่มี partial index, ไม่มี UUID type, ไม่มี `ILIKE` และ `AutoMigrate`
-สร้าง schema จาก struct ไม่ใช่จาก migration — **ชุดเทสต์ที่เห็นแต่ sqlite จะผ่าน
+::: warning
+sqlite ไม่มี UUID type, ไม่มี `ILIKE` และ `AutoMigrate` สร้าง schema จาก struct
+ไม่ใช่จาก migration partial index ที่มีแค่ในไฟล์ migration จึงไม่ถูกสร้าง — **ชุดเทสต์ที่เห็นแต่ sqlite จะผ่าน
 ฉลุยบน constraint ที่ postgres ปฏิเสธ** จึงต้องรันทั้งสองใน CI: `test` เพื่อ
 feedback เร็ว, `test:integration` เพื่อความจริง
+:::
 
 `TEST_DATABASE_URL` อ่านจาก process environment ตรงๆ — **ไม่ใช่จาก `.env`** และ
 ไม่มี prefix `APP_` ใส่ไว้ใน `.env` แล้วจะไม่มีอะไรเกิดขึ้น ชุดเทสต์จะเงียบๆ
@@ -115,6 +119,8 @@ if err := jobstore.Migrate(db); err != nil {
 service ที่โตแล้วควรรัน `jobstore.Migrate` ใส่ database เปล่าหนึ่งครั้ง แล้วเอา
 DDL ที่ได้ไปใส่ migration tool ของตัวเอง — เพื่อให้ทุกตารางใน production มาจาก
 แหล่งเดียวกันหมด
+
+คอลัมน์ JSON จะเป็น `text`, `json` หรือ `jsonb` ก็ได้ ([รายละเอียด](./jobs-store.md#durable-runs-sql))
 
 ## สรุป
 

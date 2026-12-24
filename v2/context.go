@@ -115,6 +115,10 @@ type App struct {
 	// the pools once the drain is over — and a redis or Sentry client closed
 	// twice reports an error that means nothing to whoever reads the log.
 	closed sync.Once
+
+	// provided is what the service itself attached: values by type (Provide) and
+	// named Auths (RegisterAuth).
+	provided sync.Map
 }
 
 // Option configures an App at construction.
@@ -719,8 +723,10 @@ func newError(c IContext, err error, errorType IError, args ...interface{}) IErr
 		fields := []any{"code", out.Code, "err", out}
 		if err != nil {
 			// the cause goes under its own key: logs keep the driver's message,
-			// and the bridge only ever looks at "err"
-			fields = append(fields, "cause", err)
+			// and the bridge only ever looks at "err". The root, because what the
+			// repository returns prints as its wrapper: one line for every
+			// failure a database can have
+			fields = append(fields, "cause", RootCause(err))
 		}
 		// +2 frames: the line that matters is the one that called ctx.NewError,
 		// not this file. Without it every 5xx in every service is blamed on the

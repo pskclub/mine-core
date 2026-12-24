@@ -1,7 +1,7 @@
 # Getting Started
 
-A complete HTTP service with mine-core v2: wire the `App`, define a validated
-request, and write a controller that uses the repository.
+HTTP service ที่ครบทั้งตัวด้วย mine-core v2: ประกอบ `App`, นิยาม request
+ที่มี validation แล้วเขียน controller ที่ใช้ repository
 
 ## 1. Bootstrap
 
@@ -122,9 +122,9 @@ func (h UserHandler) Create(c core.IHTTPContext) error {
 
 func (h UserHandler) List(c core.IHTTPContext) error {
     // allow-list คือสิ่งที่กัน SQL injection ผ่าน order_by
-    page, err := repository.New[models.User](c).
-        Order("id desc").
-        Pagination(c.GetPageOptionsWithAllowed("id", "email", "created_at"))
+    opts := c.GetPageOptionsWithAllowed("id", "email", "created_at")
+    // DefaultOrder ใช้เมื่อ client ไม่ได้ขอลำดับมา
+    page, err := repository.New[models.User](c).Pagination(opts.DefaultOrder("id desc"))
     if err != nil {
         return err
     }
@@ -141,17 +141,21 @@ func (h UserHandler) List(c core.IHTTPContext) error {
 handler ไม่มี `ctx` โผล่ในเมธอดไหนเลย — `c.DB()`, `repository.New[User](c)` พก
 deadline/cancel/trace ของ request นั้นไปเองอยู่แล้ว
 
-## 3. What you get for free
+<a id="_3-what-you-get-for-free"></a>
 
-- **Ambient context** — `c.DB()`, `c.Cache()`, `repository.New[User](c)` all carry
-  the request's context (deadline/cancel/trace) automatically.
-- **Uniform errors** — return any `core.IError`; the server renders
-  `{code, message, fields}` with the right HTTP status.
-- **Panic safety** — a panic in a handler becomes a 500, never crashes the server.
-- **Graceful shutdown** — outside dev, `StartHTTPServer` drains in-flight requests
-  on SIGINT/SIGTERM and then closes the pools.
+## 3. สิ่งที่ได้มาโดยไม่ต้องเขียนเอง
 
-## 4. Next: a service that grows
+- **context ติดไปเอง** — `c.DB()`, `c.Cache()`, `repository.New[User](c)`
+  พก context ของ request (deadline/cancel/trace) ไปให้อัตโนมัติทุกตัว
+- **error รูปแบบเดียวกันหมด** — คืน `core.IError` ตัวไหนก็ได้ server จะ render เป็น
+  `{code, message, fields}` พร้อม HTTP status ที่ถูกต้อง
+- **panic แล้วไม่ล่ม** — panic ใน handler กลายเป็น 500 ไม่มีทางทำให้ server ล่ม
+- **Graceful shutdown** — นอก dev เมื่อได้รับ SIGINT/SIGTERM `StartHTTPServer`
+  จะรอ request ที่ทำค้างอยู่ให้จบก่อน แล้วค่อยปิด pool
+
+<a id="_4-next-a-service-that-grows"></a>
+
+## 4. ต่อไป: เมื่อ service โตขึ้น
 
 สี่ไฟล์ข้างบนคือ service ที่เล็กที่สุดที่ยังวางถูกที่ — พอมันโตขึ้น สิ่งที่เปลี่ยนคือจำนวน module
 ไม่ใช่รูปของแต่ละไฟล์ โครงเต็มของ service จริง (module ที่เป็นเจ้าของตารางตัวเอง,
@@ -160,7 +164,7 @@ composition root เดียว, role และกฎที่ทำให้ i
 [mine-core-template](https://github.com/pskclub/mine-core-template) คือโครงนั้น
 ที่ประกอบไว้ให้แล้ว
 
-| Question | Page |
+| คำถาม | หน้า |
 |---|---|
 | ไฟล์ควรอยู่ที่ไหน, module คุยกันยังไง | [Project Structure](./structure.md) |
 | ประกอบ App ครั้งเดียว, role, ปิดยังไงให้ครบ | [Lifecycle & Roles](./lifecycle.md) |

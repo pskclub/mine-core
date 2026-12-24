@@ -6,11 +6,11 @@
 
 | # | กฎ | ทำไม |
 |---|---|---|
-| 1 | handler ต้อง **idempotent** | run ถูกส่งถึงอย่างน้อยหนึ่งครั้ง — worker ตาย = run กลับเข้าคิว |
+| 1 | handler ต้อง **idempotent** | run ถูกส่งถึงอย่างน้อยหนึ่งครั้ง — deploy กลางทาง = run กลับเข้าคิว |
 | 2 | job ที่ตั้งเวลาถี่ ใช้ `ConcurrencySkip` | `Enqueue` + รอบที่สั้นกว่างาน = คิวโตไม่มีที่สิ้นสุด |
 | 3 | ตั้ง `Timeout` ให้ตรงความจริง | 5 นาที default คือค่ากลาง ไม่ใช่ค่าที่ถูกสำหรับ job ของคุณ |
 | 4 | loop ยาวต้องเช็ค `c.IsStopping()` | ไม่งั้น deploy ทุกครั้งคือการรองาน 30 วินาทีแล้วทิ้งมัน |
-| 5 | ใช้ `IdemKey` ทุกครั้งที่ trigger จากปุ่มหรือ webhook | กดสองครั้ง = run เดียว |
+| 5 | ใช้ `IdemKey` ทุกครั้งที่ trigger จากปุ่มหรือ webhook | กดซ้ำขณะที่ run เดิมยังไม่จบ = run เดียว ([ขอบเขต](./jobs-operations.md#trigger)) |
 | 6 | จับคู่ `Queue` ของ job กับ `WithQueues` ของ runner เสมอ | คิวที่ไม่มีใครหยิบ = ค้างเงียบ ไม่มี error |
 | 7 | ใช้ [SQL backend](./jobs-store.md) ตั้งแต่ก่อนขึ้น production | in-memory = ประวัติหายทุก deploy |
 | 8 | ตั้ง purge ตั้งแต่วันแรก | `job_runs` + `job_run_logs` โตเงียบๆ จนหน้า admin ช้า |
@@ -29,17 +29,18 @@ repository.New[Invoice](ctx).
     Updates(map[string]any{"status": "settled", "settled_at": time.Now()})
 
 // ✅ ทำเครื่องหมายไว้ในตารางของงานเอง
-_, err := repository.New[Settlement](ctx).DB().
-    Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "period"}}, DoNothing: true}).
-    Create(&Settlement{Period: period}).Rows()
+created, err := repository.New[Settlement](ctx).
+    CreateIfNotExists(&Settlement{Period: period}, "period")
 ```
 
 งานที่ผลลัพธ์อยู่ **นอก** database ของเรา (ส่งเมล, ยิง API, โอนเงิน) กันซ้ำที่ตัว
 provider — idempotency key ของ payment gateway, `MessageID` ของ MQ, หรือแถวใน
 database ที่บันทึกว่าส่งไปแล้วก่อนส่งจริง
 
-⚠️ อย่าพึ่ง `c.Attempt() == 1` เป็นตัวบอกว่า "ครั้งแรก" — run ที่ถูก requeue ตอน shutdown
+::: warning
+อย่าพึ่ง `c.Attempt() == 1` เป็นตัวบอกว่า "ครั้งแรก" — run ที่ถูก requeue ตอน shutdown
 กลับมาด้วย attempt เดิม
+:::
 
 ## แบ่งงานใหญ่ให้เดินต่อได้
 
@@ -163,7 +164,7 @@ func RunReport(c core.IHTTPContext) error {
     if err != nil {
         return err
     }
-    return c.JSON(http.StatusAccepted, echo.Map{"run_id": run.ID})   // อย่ารอที่นี่
+    return c.JSON(http.StatusAccepted, map[string]any{"run_id": run.ID})   // อย่ารอที่นี่
 }
 ```
 
@@ -195,7 +196,7 @@ retry เกิดเฉพาะตัวที่ล้ม
 ### งานตามเวลาที่ต้องไม่ทับกันข้าม replica
 
 ```go
-core.JobDef{Name: "settlement", Schedule: core.Cron("0 2 * * *"),
+core.JobDef{Name: "settlement", Schedule: core.CronIn(bangkok, "0 2 * * *"),
     MaxConcurrent: 1, Concurrency: core.ConcurrencySkip}
 
 runner := core.NewJobRunner(app, reg, core.WithJobLimiter(redisLimiter))
@@ -204,6 +205,12 @@ runner := core.NewJobRunner(app, reg, core.WithJobLimiter(redisLimiter))
 scheduler ที่ตื่นพร้อมกันทุก replica จะ enqueue หลาย run — `MaxConcurrent: 1` + `Skip` +
 [redis limiter](./jobs-running.md#cluster-wide-limits) ทำให้เหลือรันจริงตัวเดียว ที่เหลือจบ
 เป็น `skipped` ซึ่งเป็นสถานะที่อ่านออกว่า "ไม่ได้พัง แค่ไม่ต้องทำ"
+
+::: warning
+`Skip` ตัดเฉพาะ run ที่มาชน**ระหว่างที่ตัวแรกยังรันอยู่** ถ้าตัวแรกจบไปก่อนที่ตัวที่สองจะถูกหยิบ ตัวที่สองก็รันอีกรอบ
+งานที่ห้ามเกิดซ้ำต่อรอบต้องมี scheduler replica เดียว หรือ
+[จองรอบไว้ใน database](./cache-locks.md#cron-once-per-tick)
+:::
 
 ## Testing
 

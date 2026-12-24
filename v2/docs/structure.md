@@ -203,7 +203,7 @@ func (*Module) Name() string { return "auth" }
 // ที่เดียวที่รู้จัก module ทั้งหมด
 func Modules(app *core.App) (*core.ModuleSet, core.IError) {
     usersFor := func(ctx core.IContext) auth.Users { return user.NewUserService(ctx) }
-    middlewares.RegisterAuth(app, auth.ResolveToken(app, usersFor))
+    app.RegisterAuth("default", core.NewAuth(core.HashedTokenVerifier(auth.ResolveToken(app, usersFor))))
 
     return core.NewModules(
         home.New(),

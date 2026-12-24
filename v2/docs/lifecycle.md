@@ -47,9 +47,11 @@ func Bootstrap() (*core.App, core.IError) {
 }
 ```
 
-⚠️ **pool อยู่ตลอดอายุ process ไม่ใช่ต่อ request** — นี่คือบั๊กของ v1 ที่ v2 แก้:
+::: warning
+**pool อยู่ตลอดอายุ process ไม่ใช่ต่อ request** — นี่คือบั๊กของ v1 ที่ v2 แก้:
 v1 `IContext.Close()` ปิด pool ที่ใช้ร่วมกันทิ้งทุก request ใน v2 มีแต่
 `app.Shutdown()` ตอน process จบเท่านั้นที่ปิด
+:::
 
 ## Role: binary เดียว หนึ่ง role ต่อ deployment
 
@@ -85,10 +87,12 @@ func main() {
 > ⚠️ prefix `APP_` ใช้กับ **OS environment variable เท่านั้น** — เขียน `APP_ROLE=all`
 > *ข้างใน* `.env` จะ bind เป็น key `app_role` และถูกเมินเงียบๆ เหลือ role `api` ตามเดิม
 
-⚠️ **ห้าม scale `all` เกิน 1 replica** — scheduler queue default อยู่ใน memory
+::: warning
+**ห้าม scale `all` เกิน 1 replica** — scheduler queue default อยู่ใน memory
 และเป็นของแต่ละ process ทุก replica จึงยิงทุก cron tick: 3 replica = รายงานกลางคืน
 รัน 3 รอบ ถ้าจะ scale ให้รัน `api` หลายตัวคู่กับ `worker` ตัวเดียว
 (หรือใช้ queue ที่เป็น database — ดู [Jobs](./jobs.md))
+:::
 
 `all` เหมาะกับ service เล็กและ dev เครื่องตัวเอง: HTTP กับ job ใช้ `App` เดียวกัน
 จึงมี pool ชุดเดียวไม่ใช่สองชุด และ shutdown เรียงลำดับข้ามทั้งคู่ให้ด้วย
@@ -99,7 +103,7 @@ func main() {
 // cmd/modules.go — รายชื่อ module ชุดเดียว ใช้ได้ทุก role
 func Modules(app *core.App) (*core.ModuleSet, core.IError) {
     usersFor := func(ctx core.IContext) auth.Users { return user.NewUserService(ctx) }
-    middlewares.RegisterAuth(app, auth.ResolveToken(app, usersFor))
+    app.RegisterAuth("default", core.NewAuth(core.HashedTokenVerifier(auth.ResolveToken(app, usersFor))))
 
     return core.NewModules(
         home.New(),
@@ -140,6 +144,38 @@ func newScheduler(app *core.App) (*core.Scheduler, core.IError) {
 การเพิ่ม route หรือ job ให้ module ที่มีอยู่แล้วแตะแค่ module นั้น มีแค่ module **ตัวใหม่**
 ที่แตะ `Modules` — และเมื่อมันเป็น list ชุดเดียว `api` กับ `worker` จึงเลื่อนออกจากกันไม่ได้
 ดู [Modules](./modules.md)
+
+<a id="provide-and-resolve"></a>
+
+### ฝากของไว้กับ App: `Provide` และ `Resolve`
+
+package `middlewares` ต้องรู้ว่า user มีสิทธิ์อะไร แต่ import module ที่เป็นเจ้าของตารางไม่ได้
+เพราะ route ของ module นั้นใช้ middleware ตัวนี้อยู่ จะวนเป็นวงกลม ให้ composition root
+เป็นคนส่งฟังก์ชันข้ามไปผ่าน App:
+
+```go
+// middlewares/permission.go — ประกาศสิ่งที่ต้องการ
+type PermissionLookup func(ctx context.Context, userID, permission string) (bool, error)
+
+// cmd/modules.go — ส่งของให้
+core.Provide[middlewares.PermissionLookup](app, account.HasPermission)
+
+// middlewares/permission.go — หยิบไปใช้ตอนประกอบ route
+allowed, ok := core.Resolve[PermissionLookup](e.App())
+```
+
+**type คือ key** ให้ประกาศ type แยกสำหรับของแต่ละอย่าง ลงทะเบียน type เดิมซ้ำคือการแทนที่
+ซึ่ง test ใช้เปลี่ยนตัวจริงเป็นตัวปลอมได้
+
+`ok` เป็น `false` เมื่อไม่มีใครฝากไว้ หรือฝาก function หรือ pointer ที่เป็น nil
+middleware ที่ขาดของควรคืน `app.NotConfigured("permission lookup")` ซึ่ง log ทันทีและตอบ 500
+แทนที่จะปล่อยผ่าน ดูตัวอย่างเต็มที่ [กฎของตัวเอง](./auth.md#custom-rule)
+
+ของที่ฝากผูกกับ App แต่ละตัว test ที่รันขนานกันจึงไม่เห็นของกันและกัน และหายไปพร้อม App
+ต่างจาก `sync.Map` ระดับ package ที่เก็บ App ทุกตัวที่ test เคยสร้างไว้จน process จบ
+
+> ใช้เฉพาะจุดที่ import กันไม่ได้ dependency ปกติของ service ให้ส่งผ่าน constructor ตามเดิม
+> เพราะ compiler ตรวจให้ได้ว่าส่งครบ
 
 ## Shutdown: ลำดับสำคัญ
 
@@ -252,9 +288,9 @@ func shutdown(app *core.App, e *core.Server, sc *core.Scheduler) {
 }
 ```
 
-ลำดับนี้ตรงกับที่ [`Runner`](./runner.md) ทำให้ — และเป็นเหตุผลที่ควรใช้ `Runner` แทน
-การเขียนเอง: มันจัดลำดับ hook → scheduler → jobs → HTTP → pool ให้ครบ พร้อม
-drain/close timeout แยกกัน โค้ดข้างบนคือรูปที่เล็กที่สุดที่ยังถูกเมื่อมีแค่ HTTP + scheduler
+[`Runner`](./runner.md) ทำเรื่องเดียวกันนี้ให้ และเป็นเหตุผลที่ควรใช้ `Runner` แทน
+การเขียนเอง: มันจัดลำดับ HTTP → hook → scheduler → jobs → pool ให้ครบ (ต่างจากข้างบนตรงที่ drain HTTP ก่อน)
+พร้อม drain/close timeout แยกกัน โค้ดข้างบนคือรูปที่เล็กที่สุดที่ยังถูกเมื่อมีแค่ HTTP + scheduler
 
 ทุก argument เป็น optional — startup ที่ล้มกลางคันจึงยังคืน resource ส่วนที่ขึ้นมา
 แล้วได้ และ `serve` ตัวเดียวใช้ได้ทั้งสาม role: `APIRun` ส่ง scheduler เป็น nil,

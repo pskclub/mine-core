@@ -670,6 +670,9 @@ func (s *storage) PresignGet(key string, ttl time.Duration, opts ...StoragePresi
 	return req.URL, nil
 }
 
+// PresignPut signs ContentType, CacheControl and Public. The other options are
+// not applied: each would be one more header the client has to repeat exactly,
+// and all it is given is a URL. PresignPost hands the client its fields.
 func (s *storage) PresignPut(key string, ttl time.Duration, opts ...StoragePutOptions) (string, IError) {
 	opt := firstPutOption(opts)
 	input := &s3.PutObjectInput{
@@ -855,7 +858,24 @@ func contentDispositionFor(opt StoragePutOptions) string {
 func attachmentHeader(filename string) string {
 	escaped := url.PathEscape(filename)
 	return fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`,
-		strings.ReplaceAll(filename, `"`, ""), escaped)
+		asciiFilename(filename), escaped)
+}
+
+// asciiFilename is the stand-in for a client that does not read filename*. The
+// header is signed, so a byte outside ASCII is not merely displayed badly: a
+// storage that decodes it differently rejects the signature, and the upload
+// with it.
+func asciiFilename(filename string) string {
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r == '"':
+			return -1 // it would end the quoted value early
+		case r < 0x20 || r > 0x7e || r == '\\':
+			return '_'
+		default:
+			return r
+		}
+	}, filename)
 }
 
 // copySource is the "/bucket/key" a copy reads from, with each segment escaped:

@@ -1,8 +1,7 @@
 # Repository: writing
 
-Writes are scoped by whatever conditions the chain carries. That is the whole
-safety story of this page: `UpdateAll` with no conditions updates the whole
-collection.
+ขอบเขตของการเขียนคือเงื่อนไขที่ chain ถืออยู่ เรื่องความปลอดภัยของหน้านี้มีเท่านี้:
+`UpdateAll` ที่ไม่มีเงื่อนไขจะแก้ทั้ง collection
 
 ## Creating
 
@@ -20,8 +19,7 @@ u.ID   // filled in — the repository writes the generated id back, as GORM doe
 ids, err := users.CreateMany([]User{a, b, c})   // ids in order
 ```
 
-`Create` takes a pointer for exactly one reason: so the id it just generated is
-usable without a second read.
+`Create` รับ pointer ด้วยเหตุผลเดียวเท่านั้น คือให้ใช้ id ที่เพิ่งสร้างได้เลยโดยไม่ต้องอ่านซ้ำอีกรอบ
 
 ## Updating
 
@@ -37,24 +35,25 @@ if res.Matched == 0 {
 }
 ```
 
-A plain map is wrapped in `$set`. A map that already speaks in operators is
-passed through untouched, so `Updates(bson.M{"$inc": …})` does what it says:
+map ธรรมดาจะถูกห่อด้วย `$set` ให้ ส่วน map ที่เขียนเป็น operator มาอยู่แล้วจะถูกส่งต่อไปตามเดิม
+`Updates(bson.M{"$inc": …})` จึงทำตามที่เขียนไว้:
 
 ```go
 users.ByID(id).Updates(bson.M{"$inc": bson.M{"seats": -1}, "$set": bson.M{"updated_at": now}})
 ```
 
-`Updates` and `Update` touch the **first** match; `UpdateAll` touches every one.
-The naming is deliberate — the plural that means "many documents" is the one that
-reads as a bulk operation.
+`Updates` กับ `Update` แก้ document **แรก**ที่ตรงเงื่อนไข ส่วน `UpdateAll` แก้ทุกตัว
+ตั้งชื่อแบบนี้โดยตั้งใจ ตัวที่แปลว่า "หลาย document" คือตัวที่อ่านแล้วรู้ว่าเป็นการทำทีละมากๆ
 
-Like `Delete`, the single-document writes **refuse an empty scope**: `Updates`,
-`Update`, `Inc`, `Push`, `Pull`, `AddToSet`, `Unset` and `DeleteOne` without a filter
-return 400 `UNSCOPED_UPDATE` / `UNSCOPED_DELETE` instead of changing whichever
-document the server happens to list first. `UpdateAll`, `Upsert`, `Save` and
-`FindOneAndUpdate` are the deliberate forms and still accept an empty scope.
+เหมือนกับ `Delete` คำสั่งที่เขียน document เดียว**ไม่ยอมรับ scope ว่าง**: `Updates`,
+`Update`, `Inc`, `Push`, `Pull`, `AddToSet`, `Unset` และ `DeleteOne` ที่ไม่มี filter
+จะคืน 400 `UNSCOPED_UPDATE` / `UNSCOPED_DELETE` แทนที่จะไปแก้ document
+ตัวไหนก็ตามที่ server บังเอิญเรียงมาก่อน ส่วน `UpdateAll`, `Upsert`, `Save` และ
+`FindOneAndUpdate` เป็นรูปแบบที่ผู้เขียนตั้งใจเลือกใช้ จึงยังรับ scope ว่างได้
 
-### What the result tells you
+<a id="what-the-result-tells-you"></a>
+
+### ผลลัพธ์บอกอะไรบ้าง
 
 ```go
 type MongoUpdateResult struct {
@@ -65,9 +64,9 @@ type MongoUpdateResult struct {
 }
 ```
 
-`Matched > 0 && Modified == 0` means the document was found and already had those
-values — a successful no-op, not a failure. Telling that apart from "no such
-document" is why writes return a result at all.
+`Matched > 0 && Modified == 0` แปลว่าเจอ document แล้ว และมันมีค่าเหล่านั้นอยู่ก่อนแล้ว
+คือสำเร็จโดยไม่มีอะไรต้องเปลี่ยน ไม่ใช่ความล้มเหลว ที่การเขียนคืนผลลัพธ์กลับมา
+ก็เพื่อให้แยกกรณีนี้ออกจาก "ไม่มี document นั้น" ได้
 
 ## Replacing
 
@@ -75,12 +74,11 @@ document" is why writes return a result at all.
 err = users.Save(&u)          // replace the whole document
 ```
 
-`Save` replaces the document matching the scope, and inserts it when there is
-none. With no scope it matches on the document's **own** `_id` — and with no id
-either, it is a `Create`.
+`Save` แทนที่ document ที่ตรงกับ scope และ insert ให้เมื่อไม่มี ถ้าไม่มี scope จะหาจาก `_id`
+**ของ document เอง** และถ้าไม่มี id ด้วย ก็เท่ากับ `Create`
 
-Which makes `Save` the wrong tool after a `Select`: fields that were never read
-are written back as zeroes. Use `Updates` for a partial write.
+`Save` จึงเป็นเครื่องมือที่ผิดหลังจากใช้ `Select` เพราะ field ที่ไม่เคยอ่านมาจะถูกเขียนกลับเป็น zero value
+ถ้าจะเขียนแค่บางส่วนให้ใช้ `Updates`
 
 ## Deleting
 
@@ -90,14 +88,15 @@ n, err = users.Eq("status", "stale").Delete()
 n, err = users.DeleteAll()                  // the deliberate "empty it" version
 ```
 
-`Delete` **without a filter is refused** with a 400 (`UNSCOPED_DELETE`). Emptying
-a collection is almost always a filter that was forgotten rather than one that
-was meant, and the moment to find out is before it runs, not after.
+`Delete` **ที่ไม่มี filter จะถูกปฏิเสธ**ด้วย 400 (`UNSCOPED_DELETE`) เพราะการลบจนเกลี้ยง collection
+แทบทุกครั้งมาจากการลืมใส่ filter ไม่ใช่ความตั้งใจ และจังหวะที่ควรรู้ตัวคือก่อนรัน ไม่ใช่หลังรัน
 
-## Atomic operators
+<a id="atomic-operators"></a>
 
-Read-modify-write loses updates when two requests do it at once. These do the
-arithmetic in the database:
+## operator แบบ atomic
+
+การอ่านมาแก้แล้วเขียนกลับทำให้ update หายเมื่อสอง request ทำพร้อมกัน
+กลุ่มนี้คำนวณใน database เลย:
 
 ```go
 users.ByID(id).Inc("login_count", 1)
@@ -109,14 +108,15 @@ users.ByID(id).Pull("tags", "beta")
 users.ByID(id).Unset("reset_token", "reset_sent_at")
 ```
 
-`Push` appends unconditionally; `AddToSet` skips values already present. A "tags"
-array that grows a duplicate every time a form is submitted twice is the bug
-`AddToSet` exists to prevent.
+`Push` ต่อท้ายเสมอโดยไม่มีเงื่อนไข ส่วน `AddToSet` ข้ามค่าที่มีอยู่แล้ว array "tags" ที่มีค่าซ้ำงอกมา
+ทุกครั้งที่ฟอร์มถูกส่งซ้ำ คือ bug ที่ `AddToSet` มีไว้ป้องกัน
 
-## Claiming a document
+<a id="claiming-a-document"></a>
 
-A `FindOne` followed by an `Updates` is a race — two workers read the same queued
-job and both start it. `FindOneAndUpdate` is one operation, so exactly one wins:
+## จอง document
+
+`FindOne` แล้วตามด้วย `Updates` คือ race: worker สองตัวอ่านงานในคิวตัวเดียวกัน แล้วเริ่มทำทั้งคู่
+`FindOneAndUpdate` เป็น operation เดียว จึงมีผู้ชนะแค่ตัวเดียวเสมอ:
 
 ```go
 job, err := jobs.Eq("status", "queued").Sort("created_at").
@@ -127,44 +127,45 @@ if errors.Is(err, core.ErrDocumentNotFound) {
 job.Status   // "running" — the repository returns the document *after* the change
 ```
 
-`Sort` decides which document is claimed when several match, which is what turns
-this into a queue pop. The chain's `Sort` is used when the options do not carry
-one.
+`Sort` เป็นตัวตัดสินว่าจะจอง document ไหนเมื่อมีหลายตัวตรงเงื่อนไข และเป็นสิ่งที่ทำให้คำสั่งนี้
+กลายเป็นการ pop ออกจากคิว ถ้า options ไม่ได้ระบุ `Sort` มา จะใช้ของ chain
 
-> The repository defaults `ReturnNew` to **true** (the document after the
-> change), which is the useful answer when claiming. The driver layer
+> repository ตั้ง default ของ `ReturnNew` เป็น **true** (ได้ document หลังแก้)
+> ซึ่งเป็นคำตอบที่ใช้ประโยชน์ได้เวลาจองงาน ส่วน driver layer
 > ([`IMongoDB.FindOneAndUpdate`](./mongo-queries.md#atomic-find-and-modify))
-> keeps Mongo's own default of *before*. Pass
-> `core.MongoFindModifyOptions{ReturnNew: false}` when you want the previous
-> value.
+> คงค่า default ของ Mongo เองไว้ คือได้ตัว*ก่อน*แก้ ถ้าอยากได้ค่าเดิมให้ส่ง
+> `core.MongoFindModifyOptions{ReturnNew: false}`
 
 ```go
 job, err = jobs.Eq("status", "queued").FindOneAndDelete()
 ```
 
-## Find-or-create
+<a id="find-or-create"></a>
+
+## หา ถ้าไม่มีก็สร้าง
 
 ```go
 u := User{Email: email, Status: "trial"}
 found, err := users.Eq("email", email).FindOneOrCreate(&u)
 ```
 
-It is a read followed by a write, so it can lose a race. When the uniqueness
-actually matters, put a unique index on the field and let the insert error be the
-answer — the index is the only thing that enforces it:
+คำสั่งนี้คือการอ่านแล้วตามด้วยการเขียน จึงแพ้ race ได้ ถ้าเรื่องห้ามซ้ำสำคัญจริง
+ให้ใส่ unique index ที่ field นั้น แล้วใช้ error จากการ insert เป็นคำตอบ
+เพราะ index คือสิ่งเดียวที่บังคับเรื่องนี้ได้:
 
 ```go
 users.EnsureIndexes(core.MongoIndex{Keys: []string{"email"}, Unique: true})
 
 if err := users.Create(&u); errors.Is(err, core.ErrDuplicateKey) {
-    return c.NewError(err, errmsgs.EmailAlreadyExists)   // a 409
+    return c.NewError(err, emsgs.EmailAlreadyExists)   // a 409
 }
 ```
 
-## Updating inside an array
+<a id="updating-inside-an-array"></a>
 
-The positional operators need to know which elements they apply to, which is what
-`ArrayFilters` is for:
+## แก้ข้อมูลข้างใน array
+
+positional operator ต้องรู้ว่าจะทำกับ element ไหนบ้าง `ArrayFilters` มีไว้เพื่อบอกเรื่องนี้:
 
 ```go
 // every element
@@ -181,22 +182,30 @@ users.ByID(id).ElemMatch("items", bson.M{"sku": "A-1"}).
     Updates(bson.M{"items.$.qty": 5})
 ```
 
-The three are genuinely different: `$[]` is all, `$[name]` is those matching the
-named filter, and `$` is the single element the query's `ElemMatch` selected. The
-last needs the query to have matched an element — a plain `Eq("items.sku", …)`
-does not qualify.
+สามแบบนี้ต่างกันจริงๆ: `$[]` คือทุกตัว, `$[name]` คือตัวที่ตรงกับ filter ชื่อนั้น และ `$`
+คือ element ตัวเดียวที่ `ElemMatch` ของ query เลือกไว้ แบบสุดท้ายต้องให้ query จับคู่ได้ถึงระดับ element
+ก่อน `Eq("items.sku", …)` ธรรมดาใช้ไม่ได้
 
-Whole-array operations:
+คำสั่งที่ทำกับ array ทั้งก้อน:
 
 ```go
 users.ByID(id).Push("items", Item{SKU: "A-1", Qty: 1})
 users.ByID(id).Pull("items", bson.M{"sku": "A-1"})
-users.ByID(id).Inc("items.$[cur].qty", 1)
+```
+
+`Inc`, `Push`, `Pull`, `AddToSet` และ `Unset` **ไม่รับ `ArrayFilters`** จึงใช้ `$[name]` กับมันไม่ได้
+Mongo จะปฏิเสธทั้งคำสั่งเพราะไม่มี filter ชื่อนั้น จะบวกเฉพาะบาง element ให้เขียน operator เองผ่าน `Updates`:
+
+```go
+users.ByID(id).Updates(
+    bson.M{"$inc": bson.M{"items.$[cur].qty": 1}},
+    core.MongoUpdateOptions{ArrayFilters: []any{bson.M{"cur.sku": "A-1"}}},
+)
 ```
 
 ## Bulk writes
 
-Many different operations in one round trip:
+หลาย operation ที่ต่างกัน ใน round trip เดียว:
 
 ```go
 res, err := users.BulkWrite([]mongo.WriteModel{
@@ -208,8 +217,8 @@ res, err := users.BulkWrite([]mongo.WriteModel{
 }, false)   // unordered
 ```
 
-Unordered is faster and keeps going past a failure — the right default when the
-operations are independent.
+แบบ unordered เร็วกว่า และทำต่อไปแม้มีบางตัว fail จึงเป็น default ที่เหมาะเมื่อแต่ละ operation
+ไม่ขึ้นต่อกัน
 
 ## Transactions
 
@@ -223,6 +232,5 @@ err := users.Transaction(func(tx *mongorepo.Repo[User]) error {
 })
 ```
 
-Use the `tx` repository inside — the outer one is not in the transaction. Across
-collections, take the handle from `core.IMongoDB`. See
-[Transactions](./mongo-transactions.md).
+ข้างในให้ใช้ repository `tx` เพราะตัวข้างนอกไม่ได้อยู่ใน transaction ถ้าทำข้ามหลาย collection
+ให้เอา handle จาก `core.IMongoDB` ดู [Transactions](./mongo-transactions.md)

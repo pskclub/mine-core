@@ -5,26 +5,25 @@ ctx.PubSub().Publish("user.updated", user)   // struct → JSON
 ctx.PubSub().Publish("cache.flush", "all")   // string/[]byte → raw
 ```
 
-The encoding is the cache's: `string` and `[]byte` go on the wire unchanged,
-everything else is JSON.
+การ encode ใช้กติกาเดียวกับ cache: `string` กับ `[]byte` ส่งออกไปตามเดิม นอกนั้นเป็น JSON
 
-## What a publish does not guarantee
+<a id="what-a-publish-does-not-guarantee"></a>
 
-`Publish` returning `nil` means redis accepted the message. It does **not** mean:
+## สิ่งที่การ publish ไม่รับประกัน
 
-- anybody was listening (nobody may have been — the message is then gone)
-- anybody handled it successfully
-- anybody will ever handle it
+`Publish` คืน `nil` แปลว่า redis รับ message ไว้แล้ว แต่ **ไม่ได้** แปลว่า:
 
-Publishing on a service with **no cache** is dropped silently, the same way a
-write to a disabled cache is. So a `nil` from `Publish` carries almost no
-information, and code should never treat it as confirmation that something
-happened.
+- มีคนฟังอยู่ (อาจไม่มีเลยก็ได้ และถ้าไม่มี message ก็หายไปแล้ว)
+- มีคนจัดการมันสำเร็จ
+- จะมีคนจัดการมันในสักวัน
+
+ถ้า service **ไม่มี cache** การ publish จะถูกทิ้งไปเงียบๆ เหมือนกับการเขียนลง cache ที่ปิดอยู่
+`nil` จาก `Publish` จึงแทบไม่บอกอะไร และโค้ดไม่ควรถือว่าเป็นการยืนยันว่ามีอะไรเกิดขึ้นแล้ว
 
 ```go
 // ❌ the publish is not the work
 ctx.PubSub().Publish("order.created", order)
-return c.JSON(http.StatusOK, echo.Map{"status": "processing"})
+return c.JSON(http.StatusOK, map[string]any{"status": "processing"})
 
 // ✅ the row is the work; the publish is a hint
 if err := repository.New[Order](ctx).Create(&order); err != nil {
@@ -34,12 +33,13 @@ ctx.PubSub().Publish("order.created", order.ID)
 return c.JSON(http.StatusCreated, order)
 ```
 
-## Publish after the commit
+<a id="publish-after-the-commit"></a>
 
-A message published inside a [transaction](./database-transactions.md) escapes
-immediately — redis knows nothing about your transaction. A subscriber can
-therefore receive `order.created`, go looking for the order, and not find it,
-because the transaction has not committed yet (or never will).
+## Publish หลัง commit
+
+message ที่ publish ภายใน [transaction](./database-transactions.md) จะออกไปทันที
+เพราะ redis ไม่รู้จัก transaction ของเรา subscriber จึงอาจได้ `order.created` แล้วไปหา order
+แต่ไม่เจอ เพราะ transaction ยังไม่ commit (หรืออาจไม่มีวัน commit)
 
 ```go
 // ❌ the subscriber can win the race against the commit
@@ -60,34 +60,36 @@ if err := repo.Transaction(func(tx *gorm.DB) error {
 ctx.PubSub().Publish("order.created", order.ID)
 ```
 
-## What to put in the payload
+<a id="what-to-put-in-the-payload"></a>
 
-Two styles, and the choice has consequences:
+## ใส่อะไรใน payload
 
-**The id only.** The subscriber reads the current state itself.
+มีสองแบบ และเลือกแบบไหนก็มีผลตามมา:
+
+**ส่งแค่ id** subscriber ไปอ่านสถานะปัจจุบันเอง
 
 ```go
 ctx.PubSub().Publish("user.updated", user.ID)
 ```
 
-Small, always current, and it survives being handled out of order — the
-subscriber reads whatever is true when it runs. It costs a read per message.
+เล็ก ข้อมูลเป็นปัจจุบันเสมอ และทนต่อการประมวลผลสลับลำดับ
+เพราะ subscriber อ่านค่าที่เป็นจริงตอนที่มันรัน แลกกับการอ่านหนึ่งครั้งต่อ message
 
-**The whole document.** The subscriber gets everything it needs.
+**ส่งทั้งก้อน** subscriber ได้ทุกอย่างที่ต้องใช้
 
 ```go
 ctx.PubSub().Publish("user.updated", user)
 ```
 
-No read, but the payload is a snapshot: two updates in quick succession can be
-handled in the other order, and the subscriber ends up caching the older one.
-Include a version or a timestamp if that would matter.
+ไม่ต้องอ่านเพิ่ม แต่ payload เป็นแค่ snapshot: update สองครั้งที่มาติดๆ กันอาจถูกประมวลผลสลับลำดับ
+แล้ว subscriber ก็ cache ตัวเก่าไว้ ถ้าเรื่องนี้มีผล ให้ใส่ version หรือ timestamp ไปด้วย
 
-Prefer the id for anything that mutates, and the document for events that are
-facts about a moment ("this happened") rather than a state ("this is how it is
-now").
+อะไรที่เปลี่ยนค่าได้ให้ส่ง id ส่วนการส่งทั้งก้อนเหมาะกับ event ที่เป็นข้อเท็จจริง ณ ขณะหนึ่ง
+("เรื่องนี้เกิดขึ้นแล้ว") ไม่ใช่สถานะ ("ตอนนี้เป็นแบบนี้")
 
-## Naming channels
+<a id="naming-channels"></a>
+
+## ตั้งชื่อ channel
 
 ```
 user.updated              entity.past-tense-verb
@@ -97,29 +99,25 @@ cache.flush               an instruction, not an event
 config.changed
 ```
 
-Two conventions worth holding to:
+มีข้อตกลงสองข้อที่ควรยึดไว้:
 
-- **Dots, hierarchically, most general first.** It is what makes
-  [patterns](./pubsub-subscriptions.md#patterns) useful: `order.*` catches
-  everything about orders precisely because the entity comes first.
-- **Past tense for events, imperative for commands.** `user.updated` is a
-  statement anybody may act on; `cache.flush` is an instruction. A channel that
-  mixes the two ends up with subscribers that disagree about whose job it is to
-  act.
+- **คั่นด้วยจุด ไล่เป็นลำดับชั้น ตัวกว้างที่สุดขึ้นก่อน** เพราะแบบนี้
+  [pattern](./pubsub-subscriptions.md#patterns) ถึงมีประโยชน์: `order.*` จับทุกเรื่องของ order ได้
+  ก็เพราะชื่อ entity อยู่หน้าสุด
+- **event ใช้รูปอดีต ส่วนคำสั่งใช้รูปคำสั่ง** `user.updated` เป็นคำบอกเล่าที่ใครจะเอาไปทำอะไรต่อก็ได้
+  ส่วน `cache.flush` เป็นคำสั่ง channel ที่ปนสองแบบเข้าด้วยกัน
+  จะลงเอยด้วย subscriber ที่เข้าใจไม่ตรงกันว่าใครมีหน้าที่ลงมือ
 
-Avoid putting ids in channel names (`user.42.updated`). Redis handles it, but
-every subscriber then needs a pattern subscription, and the id belongs in the
-payload where it can be typed.
+เลี่ยงการใส่ id ในชื่อ channel (`user.42.updated`) redis รับได้ แต่ subscriber ทุกตัวจะต้องใช้
+pattern subscription และ id ควรอยู่ใน payload ที่กำหนด type ให้มันได้
 
 ## Prefixes
 
-`CACHE_PREFIX` is applied to channels as well as keys, so a staging deploy cannot
-publish into production's channels. Subscribers on the same service see the plain
-name — the prefix is invisible on both ends.
+`CACHE_PREFIX` ใช้กับทั้ง key และ channel staging จึง publish เข้า channel ของ production ไม่ได้
+subscriber ใน service เดียวกันเห็นชื่อปกติ ทั้งสองฝั่งมองไม่เห็น prefix
 
-It stops being invisible when the other end is **not** this framework: a Node
-service, `redis-cli`, or a Grafana dashboard subscribing directly. `Channel`
-gives the wire name:
+แต่จะเริ่มเห็น prefix เมื่ออีกฝั่ง **ไม่ใช่** framework นี้ เช่น service ที่เขียนด้วย Node, `redis-cli`
+หรือ Grafana dashboard ที่ subscribe ตรง ให้ใช้ `Channel` หาชื่อจริงที่วิ่งบน redis:
 
 ```go
 ctx.PubSub().Channel("user.updated")   // "myservice:user.updated"
@@ -129,10 +127,12 @@ ctx.PubSub().Channel("user.updated")   // "myservice:user.updated"
 redis-cli SUBSCRIBE myservice:user.updated
 ```
 
-## From outside a request
+<a id="from-outside-a-request"></a>
 
-Publishing from a background goroutine that outlives the request needs a context
-that does too, or the publish is cancelled with the request:
+## Publish จากนอก request
+
+ถ้า publish จาก goroutine เบื้องหลังที่อยู่นานกว่า request ต้องใช้ context ที่อยู่นานกว่าด้วย
+ไม่อย่างนั้นการ publish จะโดน cancel ไปพร้อมกับ request:
 
 ```go
 pub := ctx.PubSub().WithContext(context.Background())
@@ -141,11 +141,12 @@ go func() {
 }()
 ```
 
-## Publishing a lot
+<a id="publishing-a-lot"></a>
 
-Each `Publish` is a round trip. A loop publishing per row in a batch import is
-*N* round trips, and redis is fast enough that this usually goes unnoticed until
-the batch is large.
+## Publish จำนวนมาก
+
+`Publish` แต่ละครั้งคือหนึ่ง round trip ถ้า batch import วน loop publish ทีละ row ก็เท่ากับ *N* round trip
+และ redis เร็วพอที่ปกติจะไม่มีใครสังเกต จนกว่า batch จะใหญ่
 
 ```go
 // ❌ 50,000 round trips
@@ -157,5 +158,5 @@ for _, u := range users {
 ctx.PubSub().Publish("users.bulk-updated", ids)
 ```
 
-The second is also better for the subscriber: one handler invocation that can do
-one bulk invalidation, rather than 50,000 that each do one.
+แบบที่สองดีกับ subscriber กว่าด้วย: handler ถูกเรียกครั้งเดียวแล้วล้าง cache รวดเดียวได้
+แทนที่จะถูกเรียก 50,000 ครั้ง ครั้งละหนึ่งรายการ

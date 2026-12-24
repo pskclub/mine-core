@@ -11,7 +11,7 @@
 | 2 | **อย่าอ่านทั้งตาราง** — `Limit`, `Pagination` หรือ `FindInBatches` เสมอ | `FindAll()` คือ OOM ที่รอวันโต |
 | 3 | ระวัง **N+1** ทุกที่ที่มี loop รอบ query | ปัญหา performance อันดับหนึ่งของทุก service ที่ใช้ ORM |
 | 4 | transaction สั้นที่สุดเท่าที่ถูกต้อง | lock ที่ถือระหว่างรอ API ภายนอกคือ deadlock ที่รอเกิด |
-| 5 | ใน transaction ต้องใช้ `repository.NewWithDB[M](ctx, tx)` **ทุก query** | ไม่งั้นมันไม่ได้อยู่ใน transaction นั้นจริง |
+| 5 | ใน `repo.Transaction` ต้องใช้ `repository.NewWithDB[M](ctx, tx)` **ทุก query** ส่วนใน [`core.DBTransaction`](./database-context-transactions.md) ใช้ `ctx` ของ closure | ไม่งั้นมันไม่ได้อยู่ใน transaction นั้นจริง |
 | 6 | schema เป็นของ **migration tool** ไม่ใช่ของ `AutoMigrate` | production ที่ schema เปลี่ยนเองตอน deploy คือของที่ย้อนไม่ได้ |
 | 7 | เขียนเงื่อนไขความเป็นเจ้าของ **ใน query** ไม่ใช่ตรวจทีหลัง | IDOR เกิดจากการตรวจที่ลืมได้ |
 | 8 | `Select` เฉพาะคอลัมน์ที่ใช้ เมื่อแถวมีคอลัมน์ใหญ่ | ประหยัดทั้ง I/O และ memory |
@@ -86,6 +86,9 @@ repository.New[Stock](ctx).
     Update("qty", gorm.Expr("qty - ?", n))
 ```
 
+`Update` ที่ไม่ตรงกับแถวไหนเลย (ของไม่พอ) ไม่ใช่ error ถ้าต้องรู้ว่าตัดได้จริงไหม ให้ใส่ `Affected()` ก่อน `Update`
+([ตัวอย่าง](./repository-writes.md#how-many-rows-did-that-touch))
+
 ## Schema & migration
 
 - **`AutoMigrate` ใช้ได้ใน dev และเทส ไม่ใช่ production** — [ทำไม](./migrations.md#why-not-automigrate)
@@ -118,11 +121,14 @@ repository.New[Stock](ctx).
 ## Pagination
 
 ```go
+opts := c.GetPageOptionsWithAllowed("id", "created_at")
 page, err := repository.New[Order](ctx).
     Where("user_id = ?", uid).
-    Order("created_at desc").
-    Pagination(c.GetPageOptionsWithAllowed("id", "created_at"))
+    Pagination(opts.DefaultOrder("created_at desc", "id desc"))
 ```
+
+- **ลำดับเริ่มต้นใส่ด้วย `DefaultOrder`** ไม่ใช่ `.Order()` เพราะ `.Order()` มาก่อนลำดับที่ client ขอเสมอ
+  หน้าเว็บกดเรียงคอลัมน์แล้วจะเหมือนไม่มีอะไรเกิดขึ้น
 
 - **`GetPageOptionsWithAllowed` เสมอเมื่อคอลัมน์ที่เรียงมาจาก client** — allow-list คือ
   สิ่งที่กัน SQL injection ผ่าน `order_by`

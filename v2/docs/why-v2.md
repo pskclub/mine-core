@@ -88,7 +88,6 @@ func CreateUser(c core.IHTTPContext) error {
 
 func ListUsers(c core.IHTTPContext) error {
     page, err := repository.New[User](c).
-        Order("id desc").
         Pagination(c.GetPageOptionsWithAllowed("id", "email"))
     if err != nil {
         return err
@@ -279,7 +278,7 @@ refactor ก้อนใหญ่อยู่แล้วคุ้มที่�
 
 **v2 พร้อม production หรือยัง?** ทุก capability มีเทส และมี service ใช้อยู่จริง
 ดูของที่เปลี่ยนแต่ละเวอร์ชันได้ที่
-[CHANGELOG](https://github.com/pskclub/mine-core/blob/master/v2/CHANGELOG.md)
+[CHANGELOG](../CHANGELOG.md)
 
 **อยากได้ของที่ยังไม่มี / เจอ bug?** อ่าน
 [CONTRIBUTING.md](https://github.com/pskclub/mine-core/blob/master/CONTRIBUTING.md)

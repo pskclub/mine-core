@@ -103,7 +103,9 @@ func StreamAnswer(c core.IHTTPContext) error {
 }
 ```
 
-⚠️ delta อาจมีขึ้นบรรทัดใหม่อยู่ข้างใน ซึ่งจะทำให้ SSE frame พัง — ถ้าเนื้อหาอาจมี `\n` ให้ห่อเป็น JSON:
+::: warning
+delta อาจมีขึ้นบรรทัดใหม่อยู่ข้างใน ซึ่งจะทำให้ SSE frame พัง — ถ้าเนื้อหาอาจมี `\n` ให้ห่อเป็น JSON:
+:::
 
 ```go
 line, _ := json.Marshal(map[string]string{"t": s.Text()})

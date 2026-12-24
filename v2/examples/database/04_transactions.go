@@ -75,10 +75,9 @@ func placeOrder(ctx core.IContext, userID string, totalSatang int64) (*Order, co
 		return txOrders.Create(&order)
 	})
 	if err != nil {
-		// Worth knowing: an error returned from the closure comes back wrapped
-		// as DATABASE_ERROR, so GetCode() no longer says BAD_REQUEST. The cause
-		// is preserved, so errors.Is still matches — match on that, or decide
-		// the business case before the transaction starts.
+		// An IError returned from the closure comes back as it is, so the caller
+		// sees BAD_REQUEST and its 400. Only a raw error — from the driver, or a
+		// plain errors.New — is classified, usually as a 500 DATABASE_ERROR.
 		return nil, err
 	}
 	return &order, nil

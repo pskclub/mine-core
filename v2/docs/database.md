@@ -1,9 +1,8 @@
 # Database (SQL)
 
-GORM-backed SQL. One pooled connection is opened at startup and lives on the
-`App`; `ctx.DB()` hands each request a `*gorm.DB` already bound to that request's
-context, so cancellation, deadlines and the trace follow every query without
-anybody passing a `ctx` around.
+SQL บน GORM เปิด connection แบบ pool ครั้งเดียวตอน startup แล้วเก็บไว้บน `App`
+`ctx.DB()` ให้ `*gorm.DB` ที่ผูกกับ context ของ request นั้นแล้ว การยกเลิก, deadline และ trace
+จึงตามไปทุก query โดยไม่มีใครต้องส่ง `ctx` ต่อกันเอง
 
 ```go
 db, _ := core.NewDatabase(env)              // once, at startup
@@ -13,17 +12,18 @@ app, _ := core.NewApp(env, core.WithSQL("default", db))
 user, err := repository.New[User](ctx).Where("id = ?", id).FindOne()
 ```
 
-## The two layers
+<a id="the-two-layers"></a>
 
-| Layer | What it is | Use it when |
+## สองชั้นที่เลือกใช้ได้
+
+| ชั้น | คืออะไร | ใช้เมื่อ |
 |---|---|---|
-| [Repository](./repository.md) | generic, chainable, returns `core.IError` | almost always |
-| `ctx.DB()` | the raw `*gorm.DB`, ctx-bound | the query does not fit the repository |
+| [Repository](./repository.md) | generic, ต่อ chain ได้, คืน `core.IError` | เกือบทุกครั้ง |
+| `ctx.DB()` | `*gorm.DB` ดิบที่ผูกกับ ctx แล้ว | query นั้นเขียนด้วย repository ไม่ลงตัว |
 
-The repository is not a wall around GORM. It wraps the query builder and the
-finishers, and `DB()` on any chain returns the underlying `*gorm.DB` **with the
-scope you built so far** — so dropping down a level is a method call, not a
-rewrite.
+repository ไม่ได้กั้น GORM ไว้ มันห่อแค่ query builder กับ finisher และเรียก `DB()` บน chain ไหนก็ได้
+`*gorm.DB` ตัวข้างใต้กลับมา **พร้อมเงื่อนไขที่ต่อไว้จนถึงตอนนั้น** จะลงไปใช้ชั้นล่างจึงแค่เรียก method เพิ่ม
+ไม่ต้องเขียนใหม่
 
 ```go
 // repository
@@ -34,28 +34,29 @@ var users []User
 err := ctx.DB().Where("status = ?", "active").Find(&users).Error
 ```
 
-## What this section covers
+<a id="what-this-section-covers"></a>
+
+## หน้าในหมวดนี้
 
 | Page | |
 |---|---|
-| [Connections & configuration](./database-connections.md) | drivers, DSNs, the pool, replicas and named connections |
-| [Repository](./repository.md) | models, construction, copy-on-write, error semantics |
-| [Repository: querying](./repository-queries.md) | conditions, joins, projections, scopes, raw SQL |
-| [Repository: writing](./repository-writes.md) | create, update, delete, upsert, batches, `RowsAffected` |
-| [Repository: relations](./repository-relations.md) | preload, joins, associations, and how to see an N+1 |
-| [Transactions](./database-transactions.md) | scope, locking, retries, isolation, the outbox |
-| [Context transactions](./database-context-transactions.md) | `core.DBTransaction`: a transaction carried by `ctx`, joining, savepoints, `AfterDBCommit` |
-| [Pagination](./database-pagination.md) | `PageOptions`, `Page[T]`, ordering, keyset paging |
-| [Repository: recipes](./repository-recipes.md) | complete endpoint and service shapes |
-| [Repository: testing](./repository-testing.md) | fakes, sqlite, postgres, transactions, concurrency |
+| [Connections & configuration](./database-connections.md) | driver, DSN, pool, replica และ named connection |
+| [Repository](./repository.md) | model, การสร้าง, copy-on-write และความหมายของ error |
+| [Repository: querying](./repository-queries.md) | เงื่อนไข, join, projection, scope และ raw SQL |
+| [Repository: writing](./repository-writes.md) | create, update, delete, upsert, batch และจำนวน row ที่ถูกแตะ |
+| [Repository: relations](./repository-relations.md) | preload, join, association และวิธีสังเกต N+1 |
+| [Transactions](./database-transactions.md) | ขอบเขต, lock, retry, isolation และ outbox |
+| [Context transactions](./database-context-transactions.md) | `core.DBTransaction`: transaction ที่เดินทางไปกับ `ctx`, การเข้าร่วม, savepoint และ `AfterDBCommit` |
+| [Pagination](./database-pagination.md) | `PageOptions`, `Page[T]`, การเรียงลำดับ และ keyset paging |
+| [Repository: recipes](./repository-recipes.md) | ตัวอย่าง endpoint และ service แบบเต็ม |
+| [Repository: testing](./repository-testing.md) | ของปลอม, sqlite, postgres, transaction และ concurrency |
 | [Best practices](./database-patterns.md) | index, N+1, ขอบเขต transaction, migration, checklist |
-| [Query logging](./database-logging.md) | how much SQL reaches the log stream, and how to change it |
-| [Schema & migrations](./migrations.md) | why the framework does not migrate for you |
+| [Query logging](./database-logging.md) | SQL ออกไปที่ log แค่ไหน และปรับอย่างไร |
+| [Schema & migrations](./migrations.md) | ทำไม framework ไม่ migrate ให้ |
 
 ## Models
 
-A model is a plain struct with GORM tags and a `TableName`, which is all
-`core.IModel` asks for:
+model คือ struct ธรรมดาที่มี tag ของ GORM กับ method `TableName` ซึ่งเป็นทั้งหมดที่ `core.IModel` ต้องการ:
 
 ```go
 type User struct {
@@ -69,23 +70,21 @@ type User struct {
 func (User) TableName() string { return "users" }
 ```
 
-The struct **describes** a table that a migration already created — it does not
-create one. See [Schema & migrations](./migrations.md) for why, and what owns the
-schema instead.
+struct นี้แค่ **อธิบาย** ตารางที่ migration สร้างไว้แล้ว ไม่ได้สร้างตารางให้ เหตุผล และอะไรเป็นเจ้าของ schema แทน
+อยู่ใน [Schema & migrations](./migrations.md)
 
-`DeletedAt` is what makes `Delete()` a soft delete; without it, `Delete()` and
-`HardDelete()` do the same thing.
+`DeletedAt` คือสิ่งที่ทำให้ `Delete()` เป็น soft delete ถ้าไม่มี field นี้ `Delete()` กับ `HardDelete()`
+ทำงานเหมือนกัน
 
 ## Errors
 
-Nothing in this section returns a raw `error`. Queries return `core.IError`, so a
-failure carries a status and a code all the way to the HTTP layer, and a missing
-row is a named outcome rather than a driver-specific sentinel:
+ไม่มีอะไรในหมวดนี้คืน `error` ดิบ query คืน `core.IError` ความล้มเหลวจึงมี status และ code ติดไปจนถึงชั้น HTTP
+ส่วนกรณีไม่เจอแถวก็มีชื่อเรียกชัดเจน ไม่ใช่ sentinel เฉพาะของแต่ละ driver:
 
 ```go
 user, err := repository.New[User](ctx).Where("id = ?", id).FindOne()
 if errors.Is(err, errmsgs.NotFound) {
-    return c.NewError(err, errmsgs.UserNotFound)   // a 404
+    return c.NewError(err, emsgs.UserNotFound)   // a 404
 }
 if err != nil {
     return err                                     // already an IError
@@ -94,9 +93,6 @@ if err != nil {
 
 ## Notes
 
-- Timestamps default to UTC (`NowFunc`), so what is written and what is read back
-  do not depend on the server's timezone.
-- The pool lives on the `App`; `app.Shutdown()` closes it. Nothing per-request
-  opens or closes a connection.
-- Every query runs on the request's context, so a client that hangs up cancels
-  the query it started.
+- timestamp เป็น UTC โดย default (`NowFunc`) ค่าที่เขียนและค่าที่อ่านกลับมาจึงไม่ขึ้นกับ timezone ของ server
+- pool อยู่บน `App` และ `app.Shutdown()` เป็นตัวปิด ไม่มี request ไหนเปิดหรือปิด connection เอง
+- ทุก query รันบน context ของ request ถ้า client ตัดสายไป query ที่เริ่มไว้ก็ถูกยกเลิกด้วย

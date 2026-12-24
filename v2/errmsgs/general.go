@@ -27,6 +27,11 @@ var (
 	ForeignKeyViolated      = core.New(http.StatusConflict, "FOREIGN_KEY_VIOLATED", "the record is referenced by, or references, a record that does not allow it")
 	CheckConstraintViolated = core.New(http.StatusBadRequest, "CHECK_CONSTRAINT_VIOLATED", "the record violates a database constraint")
 
+	// RequestCanceled is the caller going away before the answer was ready: a
+	// closed tab, not a fault. 499 is nginx's "client closed request" (net/http
+	// has no constant for it) and stays below what Sentry is told about.
+	RequestCanceled = core.New(499, "REQUEST_CANCELED", "the request was canceled")
+
 	NotFound         = core.New(http.StatusNotFound, "NOT_FOUND", "not found")
 	BadRequest       = core.New(http.StatusBadRequest, "BAD_REQUEST", "bad request")
 	Unauthorized     = core.New(http.StatusUnauthorized, "UNAUTHORIZED", "unauthorized")

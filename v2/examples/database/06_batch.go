@@ -67,9 +67,8 @@ func exportUsers(ctx core.IContext, w io.Writer) (int, core.IError) {
 	var batch []User
 	err := repository.New[User](ctx).
 		Where("email LIKE ?", "batch-%").
-		// Order by the primary key: batching without a stable order can visit a
-		// row twice and miss another.
-		Order("id").
+		// No Order: FindInBatches walks the primary key by itself, and any other
+		// order makes it skip some rows and visit others twice, with no error.
 		FindInBatches(&batch, 500, func(tx *gorm.DB, _ int) error {
 			for _, u := range batch {
 				if err := out.Write([]string{u.ID, u.Email, string(u.Status)}); err != nil {

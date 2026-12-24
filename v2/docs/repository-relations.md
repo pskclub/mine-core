@@ -1,9 +1,11 @@
 # Relations
 
-Relations are where a repository either saves you a lot of code or quietly
-generates a hundred queries per request. This page is the difference.
+เรื่อง relation เป็นจุดที่ repository อาจช่วยประหยัดโค้ดไปได้มาก หรือไม่ก็แอบยิง query
+เป็นร้อยต่อหนึ่ง request หน้านี้อธิบายว่าอะไรทำให้ออกมาเป็นแบบไหน
 
-## Declaring them
+<a id="declaring-them"></a>
+
+## ประกาศ relation
 
 ```go
 type User struct {
@@ -38,13 +40,14 @@ type Order struct {
 func (Order) TableName() string { return "orders" }
 ```
 
-The tags describe columns a migration already created — declaring a relation does
-not create a foreign key. See [Schema & migrations](./migrations.md).
+tag เหล่านี้บอกถึง column ที่ migration สร้างไว้แล้ว การประกาศ relation ไม่ได้สร้าง foreign key ให้
+ดู [Schema & migrations](./migrations.md)
 
-## Preload: fetch the related rows
+<a id="preload-fetch-the-related-rows"></a>
 
-`Preload` runs a **second query** per relation and stitches the results together
-in Go:
+## Preload: ดึง row ที่เกี่ยวข้องมาด้วย
+
+`Preload` ยิง **query ที่สอง** ต่อหนึ่ง relation แล้วประกอบผลเข้าด้วยกันในฝั่ง Go:
 
 ```go
 users, err := repository.New[User](ctx).
@@ -60,10 +63,12 @@ SELECT * FROM profiles WHERE user_id IN (…);
 SELECT * FROM orders   WHERE user_id IN (…);
 ```
 
-Three queries, not one per user. That `IN (…)` is the whole point — it is what
-makes `Preload` the cure for N+1 rather than a cause of it.
+ทั้งหมดสาม query ไม่ใช่หนึ่ง query ต่อหนึ่ง user หัวใจอยู่ที่ `IN (…)`
+มันทำให้ `Preload` เป็นทางแก้ N+1 ไม่ใช่ต้นเหตุ
 
-### Conditional preloads
+<a id="conditional-preloads"></a>
+
+### Preload แบบมีเงื่อนไข
 
 ```go
 // only the paid orders
@@ -75,13 +80,14 @@ users.Preload("Orders", func(db *gorm.DB) *gorm.DB {
 }).FindAll()
 ```
 
-> A `Limit` inside a `Preload` limits the **whole** second query, not the rows per
-> parent. `Preload("Orders", func(db *gorm.DB) *gorm.DB { return db.Limit(5) })`
-> over 20 users returns 5 orders in total, distributed arbitrarily. "The five
-> latest orders per user" needs a window function — see
-> [Recipes](./repository-recipes.md#latest-n-per-group).
+> `Limit` ที่อยู่ใน `Preload` จำกัดผลของ query ที่สอง **ทั้งก้อน** ไม่ใช่จำนวน row ต่อ parent
+> `Preload("Orders", func(db *gorm.DB) *gorm.DB { return db.Limit(5) })` กับ user 20 คน
+> จะได้ order รวมกัน 5 รายการ และกระจายไปอยู่กับใครก็ไม่แน่นอน
+> ถ้าต้องการ "order ล่าสุดห้ารายการของแต่ละ user" ต้องใช้ window function ดู [Recipes](./repository-recipes.md#latest-n-per-group)
 
-### Nested preloads
+<a id="nested-preloads"></a>
+
+### Preload ซ้อนหลายชั้น
 
 ```go
 users.Preload("Orders.Items").FindAll()
@@ -89,24 +95,27 @@ users.Preload("Orders.Items.Product").FindAll()
 users.Preload("Orders", "status = ?", "paid").Preload("Orders.Items").FindAll()
 ```
 
-Each level is another query. `Orders.Items.Product` on a list endpoint is four
-queries — fine — but it is also potentially a very large amount of data. Preload
-what the response actually renders, not what the struct happens to contain.
+แต่ละชั้นคืออีกหนึ่ง query `Orders.Items.Product` บน endpoint ที่คืน list จึงเป็นสี่ query ซึ่งรับได้
+แต่ข้อมูลที่ได้มาก็อาจใหญ่มากเช่นกัน ให้ preload เฉพาะสิ่งที่ response เอาไปแสดงจริง
+ไม่ใช่ทุกอย่างที่ struct บังเอิญมี
 
-### Preloading everything
+<a id="preloading-everything"></a>
+
+### Preload ทุก relation
 
 ```go
 users.Preload(clause.Associations).FindAll()
 ```
 
-Convenient in a script, a bad default in a handler: it loads every relation
-including ones added later by somebody else, so the query set of your endpoint
-changes when a struct does.
+สะดวกเวลาเขียน script แต่ไม่ควรเป็นค่าตั้งต้นใน handler เพราะมันโหลดทุก relation
+รวมถึงตัวที่คนอื่นมาเพิ่มทีหลัง ชุด query ของ endpoint จึงเปลี่ยนไปเมื่อ struct เปลี่ยน
 
-## Joins: filter by the related table
+<a id="joins-filter-by-the-related-table"></a>
 
-`Joins` puts the relation in the **same** query, which is what you need when the
-*parent* rows are selected by something on the child:
+## Joins: กรองด้วยตารางที่เกี่ยวข้อง
+
+`Joins` เอา relation เข้ามาอยู่ใน query **เดียวกัน** ใช้เมื่อต้องเลือก row ฝั่ง *parent*
+จากข้อมูลบางอย่างของ child:
 
 ```go
 // users who have at least one large order
@@ -117,11 +126,11 @@ users, err := repository.New[User](ctx).
     FindAll()
 ```
 
-`Distinct` matters: a join to a has-many multiplies the parent rows, so a user
-with three large orders appears three times without it.
+`Distinct` จำเป็น เพราะการ join กับ has-many ทำให้ row ของ parent ถูกคูณ
+ถ้าไม่ใส่ user ที่มี order ใหญ่สามรายการจะโผล่มาสามครั้ง
 
-For a belongs-to or has-one, GORM can join by relation name and populate the
-struct in the same query:
+ถ้าเป็น belongs-to หรือ has-one GORM ใช้ชื่อ relation มา join และเติมค่าลง struct
+ได้ใน query เดียวกัน:
 
 ```go
 orders, err := repository.New[Order](ctx).
@@ -131,18 +140,19 @@ orders, err := repository.New[Order](ctx).
 // orders[i].User is populated — one query, no second round trip
 ```
 
-### Preload or Joins?
+<a id="preload-or-joins"></a>
 
-| Want | Use |
+### ใช้ Preload หรือ Joins
+
+| ต้องการ | ใช้ |
 |---|---|
-| the parent's related rows, for rendering | `Preload` |
-| to filter parents by a child's column | `Joins` |
-| a belongs-to / has-one you also want to display | `InnerJoins("Rel")` — one query |
-| a has-many you also want to display | `Preload` — a join would multiply rows |
+| row ที่เกี่ยวข้องของ parent เพื่อเอาไปแสดงผล | `Preload` |
+| กรอง parent ด้วย column ของ child | `Joins` |
+| belongs-to / has-one ที่อยากแสดงผลด้วย | `InnerJoins("Rel")` — query เดียว |
+| has-many ที่อยากแสดงผลด้วย | `Preload` — ถ้า join จำนวน row จะถูกคูณ |
 
-The mistake worth naming: preloading a has-many and then filtering the parents in
-Go. That pulls every child row across the wire in order to throw most of them
-away, and it gets slower every month.
+ข้อผิดพลาดที่ควรพูดถึงตรงๆ คือ preload has-many มาแล้วค่อยกรอง parent ในฝั่ง Go
+แบบนั้นลาก row ของ child ทั้งหมดข้าม network มาเพื่อทิ้งเกือบหมด และช้าลงทุกเดือน
 
 ```go
 // ❌ loads every order of every user, then filters in memory
@@ -156,9 +166,11 @@ users, _ := repo.Joins("JOIN orders ON orders.user_id = users.id").
     Where("orders.total > ?", 1000).Distinct("users.*").FindAll()
 ```
 
-## Aggregating a relation
+<a id="aggregating-a-relation"></a>
 
-Counting or summing children does not need the children:
+## สรุปยอดจาก relation
+
+จะนับหรือรวมยอดของ child ไม่จำเป็นต้องโหลด child มา:
 
 ```go
 type userRow struct {
@@ -178,12 +190,14 @@ err := repository.New[User](ctx).
     Scan(&rows)
 ```
 
-`LEFT JOIN` keeps users with no orders; `coalesce` turns their `NULL` sum into
-`0`. Both are easy to leave out and both change the answer.
+`LEFT JOIN` ทำให้ user ที่ไม่มี order ยังอยู่ในผลลัพธ์ ส่วน `coalesce` เปลี่ยนผลรวมที่เป็น `NULL`
+ของ user กลุ่มนั้นให้เป็น `0` ทั้งสองอย่างลืมใส่ได้ง่าย และขาดตัวไหนคำตอบก็เปลี่ยน
 
-## N+1: how to see it
+<a id="n-1-how-to-see-it"></a>
 
-The classic shape is a loop that queries:
+## N+1: ดูอย่างไรว่าเกิดขึ้น
+
+รูปแบบคลาสสิกคือ query อยู่ใน loop:
 
 ```go
 // ❌ 1 + N queries
@@ -194,22 +208,21 @@ for i := range users {
 }
 ```
 
-It is invisible in review and obvious in the log. Turn SQL logging on and count:
+ตอน review มองไม่เห็น แต่ใน log เห็นชัด เปิด SQL log แล้วนับดู:
 
 ```sh
 APP_DB_LOG_LEVEL=info
 ```
 
-If one request produces a burst of near-identical statements, that is an N+1 —
-see [Query logging](./database-logging.md). The fix is almost always a `Preload`,
-or one query with `IN`:
+ถ้า request เดียวทำให้มี statement หน้าตาแทบเหมือนกันออกมาเป็นชุด นั่นคือ N+1
+ดู [Query logging](./database-logging.md) ทางแก้แทบทุกครั้งคือ `Preload` หรือ query เดียวที่ใช้ `IN`:
 
 ```go
 // ✅ two queries, whatever N is
 users, _ := repository.New[User](ctx).Preload("Profile").FindAll()
 ```
 
-Doing it by hand when the relation is not declared:
+ถ้าไม่ได้ประกาศ relation ไว้ ก็ทำเองได้แบบนี้:
 
 ```go
 ids := make([]string, len(users))
@@ -224,9 +237,11 @@ for _, p := range profiles {
 }
 ```
 
-## Writing relations
+<a id="writing-relations"></a>
 
-`Create` on a parent with populated children inserts the children too:
+## เขียนข้อมูลพร้อม relation
+
+`Create` บน parent ที่ใส่ข้อมูล child ไว้แล้ว จะ insert child ให้ด้วย:
 
 ```go
 u := User{
@@ -237,17 +252,18 @@ u := User{
 err := repository.New[User](ctx).Create(&u)   // one transaction, all of it
 ```
 
-Convenient, and easy to trigger by accident: loading a user with `Preload` and
-then calling `Save` re-writes the children as well. When you mean to touch only
-the parent, say so:
+สะดวก แต่ก็เกิดขึ้นโดยไม่ตั้งใจได้ง่าย เช่น โหลด user ด้วย `Preload` แล้วเรียก `Save`
+จะเขียน child ซ้ำลงไปด้วย ถ้าตั้งใจจะแตะแค่ parent ให้ระบุออกมาเลย:
 
 ```go
 err := repository.New[User](ctx).Omit(clause.Associations).Save(&u)
 ```
 
-## The association API
+<a id="the-association-api"></a>
 
-For adding to or removing from a relation without loading it:
+## Association API
+
+ใช้เพิ่มหรือเอาออกจาก relation โดยไม่ต้องโหลด relation นั้นขึ้นมา:
 
 ```go
 u, _ := repository.New[User](ctx).FindOne("id = ?", id)
@@ -260,11 +276,11 @@ err = assoc.Clear()                               // remove all
 n := assoc.Count()
 ```
 
-On a `many2many` these write the join table and nothing else, which is what you
-want. On a has-many, `Delete` **nulls the foreign key** rather than deleting the
-child row — a detail that surprises everybody once.
+ถ้าเป็น `many2many` คำสั่งเหล่านี้เขียนแค่ join table อย่างเดียว ซึ่งตรงกับที่ต้องการ
+แต่ถ้าเป็น has-many `Delete` จะ **ตั้ง foreign key เป็น null** ไม่ได้ลบ row ของ child
+เรื่องนี้ทำให้ทุกคนแปลกใจกันคนละครั้ง
 
-`Association` returns GORM's type, so its errors are plain `error`. Wrap them:
+`Association` คืน type ของ GORM ดังนั้น error ที่ได้เป็น `error` ธรรมดา ให้ wrap ก่อน:
 
 ```go
 if err := assoc.Append(&role); err != nil {
@@ -272,9 +288,11 @@ if err := assoc.Append(&role); err != nil {
 }
 ```
 
-## Relations inside a transaction
+<a id="relations-inside-a-transaction"></a>
 
-Everything above works on a transactional repository — bind it with `NewWithDB`:
+## ใช้ relation ภายใน transaction
+
+ทุกอย่างข้างบนใช้กับ repository ที่อยู่ใน transaction ได้ ให้ผูกด้วย `NewWithDB`:
 
 ```go
 err := repository.New[User](ctx).Transaction(func(tx *gorm.DB) error {
@@ -287,4 +305,4 @@ err := repository.New[User](ctx).Transaction(func(tx *gorm.DB) error {
 })
 ```
 
-See [Transactions](./database-transactions.md).
+ดู [Transactions](./database-transactions.md)

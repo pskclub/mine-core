@@ -45,8 +45,10 @@ func clusterOptions(app *core.App) []core.JobRunnerOption {
 //     the duplicates collapse into one run, or run the scheduler in a single
 //     replica (a separate deployment with no HTTP server).
 //
-//   - An IdemKey does the same for triggers: two replicas asked to settle the
-//     same invoice produce one run (06_replay.go).
+//   - An IdemKey does the same for triggers, while the first run is unfinished
+//     (06_replay.go). It checks and then writes, so two replicas triggering at
+//     the same instant can still create two runs: work that must not happen
+//     twice needs a unique row of its own.
 //
 //   - A cancel is written to the store and picked up by the replica executing
 //     the run within a couple of seconds. Nothing has to know which pod that is.

@@ -58,6 +58,12 @@ func (v *Validator) Str(name string, value *string) *StringField { return nil }
 
 type StringField struct{}
 
+func (v *Validator) Field(name string, value any) *AnyField { return nil }
+
+type AnyField struct{}
+
+func (f *AnyField) Required() *AnyField { return f }
+
 func (f *StringField) Required() *StringField            { return f }
 func (f *StringField) Email() *StringField               { return f }
 func (f *StringField) Length(min, max int) *StringField  { return f }

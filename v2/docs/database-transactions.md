@@ -1,8 +1,7 @@
 # Transactions
 
-A transaction is how several statements become one outcome. `Transaction` runs
-`fn` on a transaction bound to the repository's context, commits when it returns
-`nil`, and rolls back when it returns an error or panics.
+transaction คือวิธีทำให้หลาย statement สำเร็จหรือล้มไปด้วยกัน `Transaction` รัน `fn` บน transaction
+ที่ผูกกับ context ของ repository แล้ว commit เมื่อ function นั้นคืน `nil` และ rollback เมื่อมันคืน error หรือ panic
 
 ```go
 err := repository.New[User](ctx).Transaction(func(tx *gorm.DB) error {
@@ -20,6 +19,41 @@ if err != nil {
 }
 ```
 
+<a id="which-transaction-api"></a>
+
+## เลือก API ไหน
+
+มีสองแบบที่อยู่ร่วมกันได้ หน้านี้อธิบาย `repo.Transaction` อีกแบบอยู่ที่
+[Context transactions](./database-context-transactions.md)
+
+| | `core.DBTransaction(ctx, fn)` | `repo.Transaction(fn)` |
+|---|---|---|
+| `fn` ได้อะไร | `ctx` ที่ `ctx.DB()` เป็น transaction แล้ว | `tx *gorm.DB` ต้องผูกเองด้วย `NewWithDB` |
+| เรียก service หรือ module อื่นข้างใน | เข้าร่วมเองเมื่อสร้างจาก `ctx` ของ closure | ต้องส่ง `tx` ลงไปทุกชั้น |
+| เรียกซ้อนกัน | เข้าร่วมตัวนอก ตัวในล้มคือ rollback ทั้งก้อน (`DBSavepoint` ถ้ายอมให้ล้มได้) | ตัวในเป็น savepoint |
+| งานหลัง commit (push, อีเมล, publish) | `core.AfterDBCommit` รันเฉพาะเมื่อ commit สำเร็จ | เขียนต่อหลังบรรทัด `Transaction` เอง |
+| connection อื่นนอกจาก `default` | ไม่รองรับ | ได้ ผ่าน `NewWithDB(ctx, ctx.DBS("name")).Transaction(…)` |
+| มีตั้งแต่ | v2.4.0 | แรกเริ่ม |
+
+**โค้ดใหม่ให้เริ่มที่ `core.DBTransaction`** ใช้ `repo.Transaction` เมื่อทุก statement อยู่ใน function เดียว
+หรือทำงานกับ connection ที่ตั้งชื่อไว้
+
+```go
+err := core.DBTransaction(ctx, func(ctx core.IContext) core.IError {
+    if err := repository.New[Order](ctx).Create(&order); err != nil {
+        return ctx.NewError(err, err)
+    }
+    core.AfterDBCommit(ctx, func(ctx core.IContext) {
+        ctx.PubSub().Publish("order.created", order.ID)   // ไม่ถูกเรียกถ้า rollback
+    })
+    return nil
+})
+```
+
+<a id="inside-the-closure"></a>
+
+## `tx` ใน closure และ error ที่คืนออกมา
+
 `tx` ที่ส่งเข้า closure เป็น handle สะอาด — ไม่พก `Model` หรือ `Where` ของ repository
 ที่เรียก `Transaction` ติดมาด้วย จึงใช้กับตารางไหนก็ได้ ทั้งผ่าน `repository.NewWithDB`
 และเรียก GORM ตรงๆ (`tx.Create(&order)`)
@@ -33,19 +67,21 @@ err := repo.Transaction(func(tx *gorm.DB) error {
     if !canCancel(order) {
         return core.New(400, "ORDER_NOT_CANCELLABLE", "order can no longer be cancelled")
     }
-    return repository.NewWithDB[Order](ctx, tx).Update("status", "cancelled")
+    return repository.NewWithDB[Order](ctx, tx).
+        Where("id = ?", order.ID).Update("status", "cancelled")
 })
 // err.GetCode() == "ORDER_NOT_CANCELLABLE", status 400 — และ transaction ถูก rollback
 ```
 
-> รุ่นก่อน v2.16 ห่อทุก error เป็น `DATABASE_ERROR` และ `tx` ยังพก `Model` ของ repository
+> รุ่นก่อน v2.3 ห่อทุก error เป็น `DATABASE_ERROR` และ `tx` ยังพก `Model` ของ repository
 > ต้นทางอยู่ — workaround ที่เก็บ error ไว้ในตัวแปรนอก closure ไม่จำเป็นอีกต่อไป
 
-## The rule that causes every bug
+<a id="the-rule-that-causes-every-bug"></a>
 
-**Use `tx` inside.** The repository the transaction was started from is *not* in
-the transaction — a write made through it commits immediately and survives the
-rollback:
+## กฎข้อเดียวที่เป็นต้นเหตุของทุกบั๊ก
+
+**ข้างในต้องใช้ `tx`** repository ตัวที่ใช้เปิด transaction *ไม่ได้* อยู่ใน transaction นั้นด้วย
+อะไรที่เขียนผ่านตัวนั้นจะ commit ทันที และยังอยู่แม้ transaction จะ rollback:
 
 ```go
 err := users.Transaction(func(tx *gorm.DB) error {
@@ -55,12 +91,11 @@ err := users.Transaction(func(tx *gorm.DB) error {
 })
 ```
 
-The same applies to `ctx.DB()` and to any repository built with `New` inside the
-closure. If it did not get `tx`, it is not part of the transaction.
+`ctx.DB()` และ repository ทุกตัวที่สร้างด้วย `New` ใน closure ก็เหมือนกัน
+ถ้าไม่ได้รับ `tx` ก็ไม่ได้เป็นส่วนหนึ่งของ transaction
 
-There is no error, no warning, and nothing in the logs that distinguishes the two
-lines. The only reliable defence is habit: **bind every repository at the top of
-the closure, and never call `New` below that point.**
+สองบรรทัดนี้ไม่มี error ไม่มี warning และไม่มีอะไรใน log ที่บอกความต่าง ทางป้องกันที่เชื่อได้มีแค่ทำให้เป็นนิสัย:
+**ผูก repository ทุกตัวไว้บนสุดของ closure แล้วห้ามเรียก `New` หลังจากจุดนั้น**
 
 ```go
 err := repo.Transaction(func(tx *gorm.DB) error {
@@ -72,10 +107,12 @@ err := repo.Transaction(func(tx *gorm.DB) error {
 })
 ```
 
-### Passing the transaction down
+<a id="passing-the-transaction-down"></a>
 
-A service method called from inside a transaction has to receive it. Take a
-`*gorm.DB` rather than reaching for `ctx.DB()`:
+### ส่ง transaction ต่อให้ method อื่น
+
+service method ที่ถูกเรียกจากใน transaction ต้องได้รับ transaction นั้นด้วย ให้รับ `*gorm.DB` เป็น argument
+แทนที่จะไปหยิบ `ctx.DB()` เอง:
 
 ```go
 // ✅ works inside and outside a transaction
@@ -92,26 +129,26 @@ repo.Transaction(func(tx *gorm.DB) error { return chargeCredits(ctx, tx, id, 10)
 chargeCredits(ctx, ctx.DB(), id, 10)
 ```
 
-`NewWithDB` falls back to `ctx.DB()` when the handle is `nil`, so a `nil` is a
-valid "no transaction" — but passing `ctx.DB()` explicitly reads better and makes
-the intent visible at the call site.
+ถ้า handle ที่ส่งมาเป็น `nil` `NewWithDB` จะกลับไปใช้ `ctx.DB()` ให้ `nil` จึงแปลว่า "ไม่มี transaction" ได้
+แต่ส่ง `ctx.DB()` ไปตรงๆ อ่านง่ายกว่า และเห็นเจตนาตั้งแต่จุดที่เรียก
 
-## What belongs inside
+<a id="what-belongs-inside"></a>
 
-Only the statements that must succeed or fail together. Everything else is better
-outside, because a transaction holds locks and a connection from the pool for as
-long as it runs.
+## อะไรควรอยู่ข้างใน
 
-| Keep out | Why |
+เฉพาะ statement ที่ต้องสำเร็จหรือล้มไปด้วยกัน นอกนั้นอยู่ข้างนอกดีกว่า
+เพราะ transaction ถือ lock และถือ connection จาก pool ไว้ตลอดเวลาที่มันรัน
+
+| อย่าเอาไว้ข้างใน | เพราะ |
 |---|---|
-| HTTP calls to another service | the remote call cannot be rolled back, and its latency is now lock-hold time |
-| S3 uploads | same — and a rolled-back transaction leaves the object behind |
-| Publishing to pub/sub or a queue | subscribers can receive an event for a transaction that then rolls back |
-| Long computation | it is holding a connection the whole time |
-| Waiting on a user | never |
+| เรียก HTTP ไป service อื่น | การเรียกนั้น rollback ไม่ได้ และ latency ของมันกลายเป็นเวลาที่ถือ lock |
+| อัปโหลดขึ้น S3 | เหมือนกัน และเมื่อ transaction rollback object ก็ยังค้างอยู่ |
+| publish ไป pub/sub หรือ queue | subscriber อาจได้รับ event ของ transaction ที่ rollback ในภายหลัง |
+| คำนวณนานๆ | ถือ connection ไว้ตลอดเวลานั้น |
+| รอผู้ใช้ | ห้ามเด็ดขาด |
 
-The usual shape: do the external work first if it is idempotent, or write a row
-inside the transaction and let something after the commit act on it.
+แบบที่ใช้กันทั่วไป: ทำงานภายนอกให้เสร็จก่อนถ้างานนั้น idempotent
+หรือเขียนแถวไว้ใน transaction แล้วให้สิ่งที่ทำงานหลัง commit มาจัดการต่อ
 
 ```go
 if err := repo.Transaction(func(tx *gorm.DB) error {
@@ -123,11 +160,12 @@ if err := repo.Transaction(func(tx *gorm.DB) error {
 ctx.PubSub().Publish("order.created", order.ID)
 ```
 
-### The outbox, when the publish must not be lost
+<a id="the-outbox-when-the-publish-must-not-be-lost"></a>
 
-Publishing after the commit can still lose the message if the process dies in
-between. When that matters, write the intent **inside** the transaction and
-deliver it from a [job](./jobs.md):
+### outbox: เมื่อ message ห้ามหาย
+
+publish หลัง commit ก็ยังทำ message หายได้ ถ้า process ตายตรงช่วงระหว่างนั้น
+เมื่อเรื่องนี้สำคัญ ให้เขียนสิ่งที่ตั้งใจจะส่งไว้ **ใน** transaction แล้วส่งจริงจาก [job](./jobs.md):
 
 ```go
 err := repo.Transaction(func(tx *gorm.DB) error {
@@ -152,21 +190,21 @@ for _, row := range rows {
 }
 ```
 
-The row and the intent to publish commit together, so neither can exist without
-the other. Delivery becomes at-least-once, which is what consumers should be
-built for anyway.
+แถวข้อมูลกับความตั้งใจจะ publish commit ไปพร้อมกัน จึงไม่มีทางมีอย่างหนึ่งโดยไม่มีอีกอย่าง
+การส่งกลายเป็นแบบ at-least-once ซึ่ง consumer ควรเขียนให้รองรับอยู่แล้ว
 
-## Two shapes for one transaction
+<a id="two-shapes-for-one-transaction"></a>
 
-**Closure** — the default. Commit and rollback are automatic and no path can
-leave a transaction open:
+## เขียน transaction ได้สองแบบ
+
+**Closure** คือแบบ default commit และ rollback ให้อัตโนมัติ และไม่มีเส้นทางไหนทิ้ง transaction ค้างไว้ได้:
 
 ```go
 err := repo.Transaction(func(tx *gorm.DB) error { ... })
 ```
 
-**Manual** — when the commit point is not the end of a function: a multi-step
-import, a conditional rollback, a transaction whose scope is decided at runtime.
+**Manual** ใช้เมื่อจุดที่ commit ไม่ใช่ตอนจบ function เช่น import หลายขั้น, rollback แบบมีเงื่อนไข
+หรือ transaction ที่ขอบเขตตัดสินกันตอน runtime
 
 ```go
 tx := ctx.DB().Begin()
@@ -185,14 +223,14 @@ if err := tx.Commit().Error; err != nil {
 }
 ```
 
-`defer tx.Rollback()` immediately after `Begin` is the line worth copying: it
-means no return path — including a panic — can leave a transaction open, and
-rolling back an already committed transaction is harmless.
+บรรทัดที่ควรลอกไปใช้คือ `defer tx.Rollback()` ทันทีหลัง `Begin` ไม่ว่า function จะออกทางไหน รวมถึง panic
+ก็ไม่ทิ้ง transaction ค้างไว้ และการ rollback transaction ที่ commit ไปแล้วไม่มีผลเสียอะไร
 
-## Nesting and savepoints
+<a id="nesting-and-savepoints"></a>
 
-GORM implements a nested `Transaction` as a **savepoint**, so an inner failure
-rolls back only the inner block:
+## Transaction ซ้อนและ savepoint
+
+GORM ทำ `Transaction` ที่ซ้อนอยู่ข้างในเป็น **savepoint** ถ้าข้างในล้มจึง rollback แค่ block ข้างใน:
 
 ```go
 err := users.Transaction(func(tx *gorm.DB) error {
@@ -211,7 +249,7 @@ err := users.Transaction(func(tx *gorm.DB) error {
 })
 ```
 
-Explicit savepoints, when you want to name the point you can return to:
+ถ้าอยากตั้งชื่อจุดที่จะย้อนกลับไปได้ ให้สร้าง savepoint เอง:
 
 ```go
 tx := ctx.DB().Begin()
@@ -224,29 +262,30 @@ if err := importRows(ctx, tx, rows); err != nil {
 tx.Commit()
 ```
 
-Both are occasionally exactly right and more often a sign the boundary is in the
-wrong place. Prefer one transaction with a clear scope.
+บางครั้งสองแบบนี้ก็เหมาะพอดี แต่ส่วนใหญ่เป็นสัญญาณว่าวางขอบเขตไว้ผิดที่
+ถ้าเลือกได้ให้ใช้ transaction เดียวที่ขอบเขตชัดเจน
 
-## Disabling the implicit transaction
+<a id="disabling-the-implicit-transaction"></a>
 
-GORM wraps **every single write** in its own transaction by default. For a bulk
-insert of many small rows that overhead is measurable:
+## ปิด transaction ที่ GORM ครอบให้
+
+โดย default GORM ครอบ **การเขียนทุกครั้ง** ด้วย transaction ของมันเอง
+ถ้า bulk insert แถวเล็กๆ จำนวนมาก overhead ตรงนี้เห็นผลจนวัดได้:
 
 ```go
 db, _ := core.NewDatabase(env)
 db = db.Session(&gorm.Session{SkipDefaultTransaction: true})
 ```
 
-Two consequences worth knowing before you do it. A multi-statement `Create` (a
-parent with children) is no longer atomic on its own, so it needs an explicit
-transaction. And in tests, GORM's implicit transaction can mask a missing one of
-yours — `coretest.WithoutDefaultTransaction()` exists for exactly that, so a test
-can tell your `Transaction` from GORM's.
+มีผลตามมาสองข้อที่ควรรู้ก่อนปิด ข้อแรก `Create` ที่มีหลาย statement (parent พร้อม children)
+จะไม่ atomic ด้วยตัวเองอีกต่อไป ต้องครอบ transaction เอง ข้อสอง ในเทส transaction ที่ GORM ครอบให้
+อาจบังไม่ให้เห็นว่าเราลืมเปิดของเราเอง `coretest.WithoutDefaultTransaction()` มีไว้เพื่อเรื่องนี้โดยตรง
+เทสจะได้แยกออกว่าอันไหนคือ `Transaction` ของเรา อันไหนของ GORM
 
 ## Locking
 
-Two requests reading the same row, deciding, and writing it back will lose one of
-the decisions. `SELECT … FOR UPDATE` makes the second one wait:
+ถ้าสอง request อ่านแถวเดียวกัน ตัดสินใจ แล้วเขียนกลับ ผลการตัดสินใจของฝั่งหนึ่งจะหายไป
+`SELECT … FOR UPDATE` ทำให้ request ที่สองต้องรอ:
 
 ```go
 err := repo.Transaction(func(tx *gorm.DB) error {
@@ -256,23 +295,22 @@ err := repo.Transaction(func(tx *gorm.DB) error {
         return err
     }
     if account.Balance < amount {
-        return errmsgs.InsufficientFunds
+        return emsgs.InsufficientFunds
     }
     return tx.Model(&account).Update("balance", account.Balance-amount).Error
 })
 ```
 
-The lock lives and dies with the transaction, so this only works inside one.
+lock เกิดและหายไปพร้อม transaction วิธีนี้จึงใช้ได้เฉพาะใน transaction เท่านั้น
 
-| Clause | Effect |
+| Clause | ผล |
 |---|---|
-| `clause.Locking{Strength: "UPDATE"}` | others wait for this row |
-| `clause.Locking{Strength: "SHARE"}` | others may read, not write |
-| `clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}` | fail immediately instead of waiting |
-| `clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}` | ignore locked rows — the queue-pop pattern |
+| `clause.Locking{Strength: "UPDATE"}` | คนอื่นต้องรอแถวนี้ |
+| `clause.Locking{Strength: "SHARE"}` | คนอื่นอ่านได้ แต่เขียนไม่ได้ |
+| `clause.Locking{Strength: "UPDATE", Options: "NOWAIT"}` | ล้มทันทีแทนที่จะรอ |
+| `clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}` | ข้ามแถวที่ติด lock อยู่ เป็น pattern ของการหยิบงานจาก queue |
 
-`SKIP LOCKED` is how several workers pull from one table without stepping on each
-other:
+`SKIP LOCKED` คือวิธีให้หลาย worker ดึงงานจากตารางเดียวกันโดยไม่ชนกัน:
 
 ```go
 var jobs []Job
@@ -283,20 +321,20 @@ err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
     Find(&jobs).Error
 ```
 
-### Two cheaper alternatives, first
+<a id="two-cheaper-alternatives-first"></a>
 
-- **Atomic arithmetic** — `Update("credits", gorm.Expr("credits - ?", n))` with a
-  `WHERE credits >= ?`, and `RowsAffected` as the answer. No read, no lock, no
-  transaction. See
-  [Check-then-act](./repository-recipes.md#check-then-act-without-the-race).
-- **A distributed lock** — [`core.WithLock`](./cache-locks.md), when the thing
-  being serialised is not a row: an external API, a file, a whole job.
+### ลองสองทางที่ถูกกว่านี้ก่อน
+
+- **คำนวณแบบ atomic** — `Update("credits", gorm.Expr("credits - ?", n))` คู่กับ `WHERE credits >= ?`
+  แล้วดูจำนวน row จาก `Affected()` ไม่ต้องอ่านก่อน ไม่ต้อง lock ไม่ต้องมี transaction ดู
+  [Check-then-act](./repository-recipes.md#check-then-act-without-the-race)
+- **distributed lock** — [`core.WithLock`](./cache-locks.md) ใช้เมื่อสิ่งที่ต้องให้ทำทีละคนไม่ใช่แถว
+  เช่น API ภายนอก, ไฟล์ หรือ job ทั้งตัว
 
 ### Deadlocks
 
-Two transactions that lock the same rows **in different orders** deadlock; the
-database kills one of them. The cure is not retrying — it is locking in a
-consistent order:
+transaction สองตัวที่ lock แถวชุดเดียวกัน **คนละลำดับ** จะ deadlock แล้ว database จะ kill ทิ้งหนึ่งตัว
+ทางแก้ไม่ใช่ retry แต่คือ lock ตามลำดับเดียวกันเสมอ:
 
 ```go
 // ✅ always lock the lower id first, whichever direction the transfer goes
@@ -308,9 +346,8 @@ if first > second {
 
 ## Retrying
 
-Serialisation failures and deadlocks are *transient*: the same transaction, run
-again, usually succeeds. Retry only those, only when the work is safe to repeat,
-and with a bound:
+serialization failure และ deadlock เป็นปัญหา *ชั่วคราว* รัน transaction เดิมซ้ำอีกครั้งมักจะผ่าน
+ให้ retry เฉพาะสองอย่างนี้ เฉพาะเมื่องานนั้นทำซ้ำได้อย่างปลอดภัย และต้องจำกัดจำนวนครั้ง:
 
 ```go
 func withRetry(ctx core.IContext, attempts int, fn func(tx *gorm.DB) error) core.IError {
@@ -334,14 +371,15 @@ func isSerializationFailure(err error) bool {
 }
 ```
 
-Retrying a *business* failure — insufficient funds, a duplicate key — just does
-the same wrong thing again more slowly. Match the error code.
+retry ความล้มเหลว *ทางธุรกิจ* เช่น เงินไม่พอหรือ key ซ้ำ ก็แค่ทำผิดเรื่องเดิมอีกรอบแบบช้าลง
+ให้เช็กจาก error code
 
-## Isolation levels
+<a id="isolation-levels"></a>
 
-The default is what postgres and mysql give you (`READ COMMITTED` and
-`REPEATABLE READ` respectively), and it is right for almost everything. When a
-transaction must see a consistent snapshot across several reads:
+## ระดับ isolation
+
+default คือค่าที่ postgres และ mysql ให้มา (`READ COMMITTED` และ `REPEATABLE READ` ตามลำดับ)
+และเหมาะกับงานเกือบทั้งหมด ถ้า transaction ต้องเห็น snapshot เดียวกันตลอดการอ่านหลายครั้ง:
 
 ```go
 tx := ctx.DB().Begin(&sql.TxOptions{Isolation: sql.LevelSerializable})
@@ -350,21 +388,22 @@ defer tx.Rollback()
 tx.Commit()
 ```
 
-Serializable trades throughput for correctness and makes serialisation failures
-*expected* — pair it with the retry above, or do not use it.
+Serializable ยอมเสีย throughput เพื่อแลกกับความถูกต้อง และทำให้ serialization failure เป็นเรื่อง *ปกติที่ต้องเจอ*
+ให้ใช้คู่กับ retry ข้างบน ไม่อย่างนั้นก็อย่าใช้
 
-A read-only transaction lets the database skip work and makes the intent explicit:
+transaction แบบ read-only ช่วยให้ database ข้ามงานบางส่วนได้ และบอกเจตนาชัดเจน:
 
 ```go
 tx := ctx.DB().Begin(&sql.TxOptions{ReadOnly: true})
 defer tx.Rollback()
 ```
 
-## Timeouts and cancellation
+<a id="timeouts-and-cancellation"></a>
 
-A transaction started from a request context is cancelled when the client hangs
-up, and the driver rolls it back. That is usually right. When it is not — an
-import that must complete — bind another context *before* starting:
+## Timeout และการยกเลิก
+
+transaction ที่เริ่มจาก context ของ request จะถูกยกเลิกเมื่อ client ตัดสาย แล้ว driver จะ rollback ให้
+ปกติแบบนี้ถูกแล้ว แต่ถ้าไม่ใช่ เช่น import ที่ต้องทำให้จบ ให้ผูก context ตัวอื่น *ก่อน* เริ่ม:
 
 ```go
 bg, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
@@ -373,42 +412,39 @@ defer cancel()
 err := repo.WithContext(bg).Transaction(func(tx *gorm.DB) error { ... })
 ```
 
-Give it a deadline anyway. A transaction with no deadline that hits a lock wait
-holds its connection until something else notices — and on postgres, an idle
-transaction also holds back vacuum.
+แต่ก็ยังต้องใส่ deadline ให้มัน transaction ที่ไม่มี deadline เมื่อไปติดรอ lock จะถือ connection ไว้
+จนกว่าจะมีอะไรอย่างอื่นมาเจอ และใน postgres transaction ที่ค้างเฉยๆ ยังทำให้ vacuum เดินต่อไม่ได้ด้วย
 
-Bounding it on the server too, so it cannot outlive its usefulness even if the
-client vanishes:
+จำกัดเวลาที่ฝั่ง server ด้วย เพื่อไม่ให้มันอยู่นานเกินจำเป็นแม้ client จะหายไปแล้ว:
 
 ```go
 tx.Exec("SET LOCAL lock_timeout = '3s'")
 tx.Exec("SET LOCAL idle_in_transaction_session_timeout = '30s'")
 ```
 
-## Pool exhaustion
+<a id="pool-exhaustion"></a>
 
-A transaction holds a connection for its whole life. `MaxOpenConns` transactions
-running at once means every other query in the process waits — including the ones
-the transactions themselves are about to make.
+## Connection ใน pool หมด
 
-The failure looks like the database being slow and is actually the pool being
-empty. Two rules keep it away: **keep transactions short**, and **never start a
-transaction and then wait on something that needs the pool** (an errgroup of
-queries, a channel fed by another handler).
+transaction ถือ connection ไว้ตลอดอายุของมัน ถ้ามี transaction รันพร้อมกันครบ `MaxOpenConns`
+query อื่นทั้งหมดใน process ต้องรอ รวมถึง query ที่ transaction เหล่านั้นกำลังจะยิงเองด้วย
+
+อาการดูเหมือน database ช้า แต่จริงๆ คือไม่มี connection เหลือใน pool มีกฎสองข้อที่กันเรื่องนี้ได้:
+**ให้ transaction สั้นเข้าไว้** และ **อย่าเปิด transaction แล้วไปรอสิ่งที่ต้องใช้ pool**
+(เช่น errgroup ที่รันหลาย query หรือ channel ที่รอ handler อื่นส่งของมาให้)
 
 ## Testing
 
-Assert on both directions — that a commit wrote everything, and that a rollback
-wrote nothing. The second is what catches a write that used `ctx.DB()` instead of
-`tx`, and it only shows up if you assert on the *other* tables too.
+assert ทั้งสองทาง คือ commit แล้วเขียนครบทุกอย่าง และ rollback แล้วไม่มีอะไรถูกเขียนเลย
+ทางที่สองคือตัวจับการเขียนที่ใช้ `ctx.DB()` แทน `tx` และจะเห็นก็ต่อเมื่อ assert ตาราง *อื่น* ด้วย
 
-`coretest.WithoutDefaultTransaction()` turns off GORM's implicit transaction, so
-the test is measuring yours. Lock behaviour needs postgres — sqlite serialises
-writers, so a `FOR UPDATE` test passes there whether or not the lock is taken.
+`coretest.WithoutDefaultTransaction()` ปิด transaction ที่ GORM ครอบให้ เทสจึงวัด transaction ของเราจริงๆ
+ส่วนพฤติกรรมของ lock ต้องเทสกับ postgres เพราะ sqlite ให้เขียนได้ทีละตัวอยู่แล้ว
+เทสของ `FOR UPDATE` จึงผ่านบน sqlite ไม่ว่าจะได้ lock จริงหรือไม่
 
-See [Testing repository code → Testing a transaction](./repository-testing.md#testing-a-transaction).
+ดู [Testing repository code → การเทส transaction](./repository-testing.md#testing-a-transaction)
 
 ## MongoDB
 
-Mongo transactions have the same shape and one extra requirement — a replica set.
-See [Mongo transactions](./mongo-transactions.md).
+transaction ของ Mongo หน้าตาเหมือนกัน แต่มีข้อกำหนดเพิ่มหนึ่งข้อคือต้องเป็น replica set
+ดู [Mongo transactions](./mongo-transactions.md)

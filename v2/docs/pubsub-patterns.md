@@ -1,12 +1,13 @@
 # Recipes & testing
 
-Four things pub/sub is genuinely good at, and how to test any of them without
-redis.
+สี่เรื่องที่ pub/sub ทำได้ดีจริงๆ และวิธี test แต่ละเรื่องโดยไม่ต้องมี redis
 
-## Cache invalidation across replicas
+<a id="cache-invalidation-across-replicas"></a>
 
-The canonical use. Deleting a redis key already invalidates it everywhere,
-because there is one redis — this is for state held **in a process**.
+## ล้าง cache ให้ครบทุก replica
+
+งานที่ pub/sub เกิดมาเพื่อทำ การลบ key ใน redis มีผลกับทุกที่อยู่แล้วเพราะมี redis ตัวเดียว
+ตรงนี้มีไว้สำหรับข้อมูลที่เก็บ **ใน process**
 
 ```go
 // the writer
@@ -26,11 +27,12 @@ sub.On("settings.changed", func(ctx core.IContext, msg *core.PubSubMessage) erro
 })
 ```
 
-A replica that misses the message keeps its stale copy until the TTL expires,
-which is why the in-process copy still needs one. Pub/sub makes invalidation
-*fast*; the TTL is what makes it *correct*.
+replica ที่พลาด message จะถือข้อมูลเก่าไว้จนกว่า TTL จะหมด สำเนาใน process จึงยังต้องมี TTL
+pub/sub ทำให้การล้าง cache *เร็ว* ส่วน TTL ทำให้มัน *ถูกต้อง*
 
-## Feature flags and config reloads
+<a id="feature-flags-and-config-reloads"></a>
+
+## โหลด feature flag และ config ใหม่
 
 ```go
 sub.On("config.reload", func(ctx core.IContext, msg *core.PubSubMessage) error {
@@ -44,25 +46,28 @@ sub.On("config.reload", func(ctx core.IContext, msg *core.PubSubMessage) error {
 })
 ```
 
-Keep the old value on failure. A reload that fails and leaves the service with no
-config is worse than one that leaves it with yesterday's.
+ถ้าโหลดไม่สำเร็จ ให้เก็บค่าเดิมไว้ การโหลดที่พังแล้วทำให้ service ไม่มี config เลย
+แย่กว่าการที่ยังใช้ config ของเมื่อวาน
 
-Reload on a timer as well as on the message. The timer is what makes a replica
-that was restarting during the publish eventually correct.
+ให้โหลดใหม่ตามรอบเวลาด้วย ไม่ใช่เฉพาะตอนได้ message เพราะรอบเวลาคือสิ่งที่ทำให้ replica
+ที่กำลัง restart อยู่ตอน publish กลับมาถูกต้องในที่สุด
 
-## Live updates to websockets
+<a id="live-updates-to-websockets"></a>
+
+## ส่งข้อมูลสดไปที่ websocket
 
 ```go
 // anywhere in the service
 ctx.PubSub().Publish("notify."+userID, Notification{Text: "Your export is ready"})
 ```
 
-The hub subscribes once per process and fans out in memory — see
-[Raw subscriptions](./pubsub-subscriptions.md#a-websocket-hub). The channel per
-user is what lets a replica ignore messages for users it is not holding
-connections for.
+hub subscribe ครั้งเดียวต่อ process แล้วกระจายใน memory ดู
+[Raw subscriptions](./pubsub-subscriptions.md#a-websocket-hub) การมี channel แยกตาม user
+ทำให้ replica ข้าม message ของ user ที่ไม่ได้ต่ออยู่กับมันได้
 
-## Presence and counters
+<a id="presence-and-counters"></a>
+
+## Presence และตัวนับ
 
 ```go
 // on connect
@@ -74,26 +79,26 @@ ctx.Cache().Incr("presence:"+roomID, -1, core.NoExpiry)
 ctx.PubSub().Publish("room."+roomID+".presence", "left")
 ```
 
-The count lives in the [cache](./cache-counters.md) — a durable-enough number
-anybody can read. The message is only the nudge that tells a client to look
-again. Trying to keep an accurate count from the messages alone fails the first
-time a replica restarts.
+จำนวนเก็บอยู่ใน [cache](./cache-counters.md) เป็นตัวเลขที่คงทนพอใช้งาน และใครก็อ่านได้
+message เป็นแค่ตัวสะกิดให้ client กลับมาดูใหม่ ถ้าพยายามนับให้ตรงจาก message อย่างเดียว
+จะเพี้ยนตั้งแต่ครั้งแรกที่ replica restart
 
-## What does not belong here
+<a id="what-does-not-belong-here"></a>
 
-| Instead of pub/sub | Use |
+## งานที่ไม่ควรใช้ pub/sub
+
+| แทนที่จะใช้ pub/sub | ให้ใช้ |
 |---|---|
-| work that must happen exactly once | [jobs](./jobs.md) |
-| work another service must acknowledge | [MQ](./mq.md) |
-| a request/response across services | HTTP, via [Requester](./requester.md) |
-| an event stream with history | a database table, or redis streams via `Redis()` |
+| งานที่ต้องเกิดขึ้นครั้งเดียวพอดี | [jobs](./jobs.md) |
+| งานที่ service อื่นต้อง ack | [MQ](./mq.md) |
+| request/response ข้าม service | HTTP ผ่าน [Requester](./requester.md) |
+| event stream ที่มีประวัติย้อนหลัง | ตารางใน database หรือ redis streams ผ่าน `Redis()` |
 
-The test: if you would be paged when a message is lost, it should not have been a
-pub/sub message.
+วิธีเช็ก: ถ้า message หายแล้วจะมีคนโดนปลุกมาแก้ มันไม่ควรเป็น message ของ pub/sub ตั้งแต่แรก
 
 ## Testing
 
-The memory cache carries an in-process broker, so pub/sub tests need no redis:
+memory cache มี broker ที่ทำงานใน process ติดมาด้วย test ของ pub/sub จึงไม่ต้องมี redis:
 
 ```go
 c := core.NewMemoryCache()
@@ -106,10 +111,11 @@ require.NoError(t, sub.Start())
 require.NoError(t, c.PubSub().Publish("user.updated", user))
 ```
 
-### Waiting for the handler
+<a id="waiting-for-the-handler"></a>
 
-Delivery is asynchronous, so the assertion has to wait for it. Use a channel, not
-a sleep:
+### รอให้ handler ทำงาน
+
+การส่ง message เป็น asynchronous assertion จึงต้องรอ ให้ใช้ channel ไม่ใช่ sleep:
 
 ```go
 func TestCachesTheUpdatedUser(t *testing.T) {
@@ -144,19 +150,22 @@ func TestCachesTheUpdatedUser(t *testing.T) {
 }
 ```
 
-`time.Sleep(100*time.Millisecond)` passes locally and goes flaky on a loaded CI
-runner. A channel with a generous timeout fails fast when it is broken and never
-fails when it is not.
+`time.Sleep(100*time.Millisecond)` ผ่านบนเครื่องตัวเอง แต่จะ flaky บน CI runner ที่งานแน่น
+ส่วน channel ที่ให้ timeout ไว้เผื่อๆ จะ fail เร็วเมื่อโค้ดพัง และไม่มีวัน fail เมื่อโค้ดไม่ได้พัง
 
-### Publish before Start receives nothing
+<a id="publish-before-start-receives-nothing"></a>
 
-There is no buffering and no replay: a message published before `Start` is gone.
-Order the test the way the system works — subscribe, then publish.
+### Publish ก่อน Start จะไม่ได้รับอะไรเลย
 
-### Testing the handler alone
+ไม่มีทั้ง buffer และ replay message ที่ publish ก่อน `Start` หายไปเลย
+ให้เรียงลำดับใน test เหมือนที่ระบบทำงานจริง คือ subscribe ก่อน แล้วค่อย publish
 
-A handler is an ordinary function of `(IContext, *PubSubMessage)`. The cheapest
-test calls it directly, with no subscriber and no cache at all:
+<a id="testing-the-handler-alone"></a>
+
+### Test เฉพาะ handler
+
+handler เป็น function ธรรมดาที่รับ `(IContext, *PubSubMessage)` test ที่ลงแรงน้อยที่สุดคือเรียกมันตรงๆ
+โดยไม่ต้องมีทั้ง subscriber และ cache:
 
 ```go
 func TestHandleUserUpdated(t *testing.T) {
@@ -169,14 +178,15 @@ func TestHandleUserUpdated(t *testing.T) {
 }
 ```
 
-Do that for the logic, and keep one wired test for the subscription itself. See
-[Unit tests](./testing-unit.md) and [Mocks & fakes](./testing-mock.md).
+ใช้วิธีนี้กับ logic แล้วเก็บ test ที่ต่อครบทั้งเส้นไว้หนึ่งตัวสำหรับตัว subscription เอง ดู
+[Unit tests](./testing-unit.md) และ [Mocks & fakes](./testing-mock.md)
 
-### What the memory broker does not prove
+<a id="what-the-memory-broker-does-not-prove"></a>
 
-It is one process. Fan-out to *other replicas*, the disconnect of a slow
-subscriber, and reconnection after a redis restart are all real-redis behaviour —
-`make test-integration` with a real instance is where those get exercised.
+### สิ่งที่ memory broker พิสูจน์ไม่ได้
+
+มันมีแค่ process เดียว การกระจายไป *replica อื่น* การตัด subscriber ที่ช้า และการต่อใหม่หลัง redis restart
+เป็นพฤติกรรมของ redis จริงทั้งหมด ต้องใช้ `make test-integration` กับ instance จริงถึงจะได้ลองส่วนนี้
 
 ## Best practices
 

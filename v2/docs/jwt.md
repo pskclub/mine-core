@@ -1,11 +1,11 @@
 # JWT
 
-Thin helpers over [golang-jwt v5](https://github.com/golang-jwt/jwt) for HS256
-sign/verify with typed claims.
+helper บางๆ ที่ครอบ [golang-jwt v5](https://github.com/golang-jwt/jwt) สำหรับ sign/verify
+แบบ HS256 โดยใช้ claim ที่มี type
 
 ## Claims
 
-Embed `jwt.RegisteredClaims` for the standard time-based fields:
+embed `jwt.RegisteredClaims` เพื่อให้ได้ field มาตรฐานเรื่องเวลา:
 
 ```go
 import "github.com/golang-jwt/jwt/v5"
@@ -32,8 +32,8 @@ token, err := core.JWTSign(&AppClaims{
 
 ## Verify
 
-Pass a pointer to a claims value; it is populated on success. Verification checks
-the HMAC signature **and** the standard time claims (exp/nbf/iat):
+ส่ง pointer ของ claims เข้าไป ถ้าผ่านจะมีค่าใส่กลับมาให้ การ verify ตรวจทั้ง signature แบบ HMAC
+**และ** claim เรื่องเวลาคือ `exp` กับ `nbf` เมื่อ token มีสองตัวนี้ติดมา:
 
 ```go
 var claims AppClaims
@@ -50,5 +50,9 @@ func JWTSign(claims jwt.Claims, secret string) (string, IError)
 func JWTVerify(tokenString string, secret string, dest jwt.Claims) IError
 ```
 
-- Only HMAC signing methods are accepted (mismatched algorithms are rejected).
-- A wrong secret, expired token, or tampered payload returns a 401 `INVALID_JWT`.
+- **ไม่ตรวจ `iat`** token ที่ `iat` อยู่ในอนาคตยังผ่าน ถ้าต้องใช้ (เช่น ปฏิเสธ token ที่ออกก่อนเปลี่ยน
+  รหัสผ่าน) ให้อ่าน `claims.IssuedAt` มาเทียบเอง
+- **ไม่บังคับให้มี `exp`** token ที่ไม่มี `exp` ใช้ได้ตลอดไป ตั้ง `ExpiresAt` ทุกครั้งที่ sign
+  หรือใช้ [`auth.SignToken`](./auth.md#issuing-jwts-login) ที่รับ ttl
+- รับเฉพาะการ sign ด้วยวิธีในกลุ่ม HMAC (algorithm ไม่ตรงจะถูกปฏิเสธ)
+- secret ผิด, token หมดอายุ หรือ payload ถูกแก้ จะคืน 401 `INVALID_JWT`

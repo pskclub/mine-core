@@ -59,7 +59,7 @@ devtools.Mount(srv, devtools.Options{
 ::: tip "API รับอะไร ตอบอะไร" ไม่ใช่คำถามของหน้านี้
 devtools ตอบเรื่องของ **process** — ต่ออะไรอยู่, route ไหนมีใครถือ, job ไปถึงไหน
 ส่วนเอกสารว่า endpoint รับ field อะไร มี rule อะไร และกดยิงดูเลยได้ไหม อยู่ที่
-[API Reference](/v2/apidocs) ซึ่ง mount แยกกันและใช้รหัสคนละชุด
+[API Reference](./apidocs.md) ซึ่ง mount แยกกันและใช้รหัสคนละชุด
 :::
 
 ## security

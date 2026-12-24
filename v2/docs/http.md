@@ -1,6 +1,6 @@
 # HTTP Layer
 
-Built on **Echo v5**. `core.IHTTPContext` คือ `core.IContext` (ทุก capability)
+สร้างบน **Echo v5** `core.IHTTPContext` คือ `core.IContext` (ทุก capability)
 บวกกับผิวของ echo (request/response)
 
 > **echo v5 เปลี่ยน `echo.Context` จาก interface เป็น struct** — `IHTTPContext`
@@ -26,13 +26,13 @@ e := core.NewHTTPServer(app, &core.HTTPOptions{
 
 ปิดทั้งระบบด้วย `APP_LOG_REQUEST=false` — option ชนะ env เสมอ
 
-The stack applies request-id, structured request logging, panic recovery
-(panic → 500, never a crash), and CORS. The error handler renders any
-`core.IError` as `{code, message, fields}` with the right status.
+server ที่ได้มาใส่ request-id, structured log ของ request, panic recovery (panic → 500
+ไม่มีทางทำให้ process ล่ม) และ CORS ไว้ให้แล้ว ส่วน error handler จะ render `core.IError`
+ทุกตัวเป็น `{code, message, fields}` พร้อม status ที่ถูกต้อง
 
-`NewHTTPServer` returns a `*core.Server` that **remembers the App** — route
-methods take the handler directly (no `app` threaded through every call). It
-embeds `*echo.Echo`, so all Echo methods (`Use`, `Static`, `Pre`, …) still work.
+`NewHTTPServer` คืน `*core.Server` ที่ **จำ App ไว้ในตัว** — method ของ route
+จึงรับ handler ตรงๆ (ไม่ต้องส่ง `app` ไปทุก call) และเพราะมัน embed `*echo.Echo`
+method ของ Echo ทุกตัว (`Use`, `Static`, `Pre`, …) จึงยังใช้ได้
 
 ## Route groups
 
@@ -47,11 +47,11 @@ v2 := api.Group("/v2")                    // nested groups work too
 v2.GET("/users/:id", GetUser)
 ```
 
-Route methods: `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, each accepting a
-`core.HandlerFunc` plus optional `echo.MiddlewareFunc`.
+method ของ route มี `GET`, `POST`, `PUT`, `PATCH`, `DELETE` ทุกตัวรับ
+`core.HandlerFunc` และใส่ `echo.MiddlewareFunc` เพิ่มได้ถ้าต้องการ
 
-> Escape hatch: for raw Echo registration you can still use
-> `e.Echo.POST(path, core.WithHTTPContext(app, h))`.
+> Escape hatch: ถ้าต้องลงทะเบียนกับ Echo ตรงๆ ยังใช้
+> `e.Echo.POST(path, core.WithHTTPContext(app, h))` ได้
 
 ## Handlers
 
@@ -70,14 +70,14 @@ func CreateUser(c core.IHTTPContext) error {
 
 ## Binding
 
-`BindOnly` / `BindWithValidate` bind **every request source** (like echo), using
-struct tags:
+`BindOnly` / `BindWithValidate` bind จาก **ทุกแหล่งใน request** (เหมือน echo)
+ตาม struct tag:
 
-| Source | Tag | Example |
+| แหล่ง | Tag | ตัวอย่าง |
 |---|---|---|
-| Path params | `param:"id"` | `/users/:id` |
-| Query params | `query:"q"` | `?q=foo` (all methods, incl. GET) |
-| Headers | `header:"X-Tenant"` | `X-Tenant: acme` |
+| Path param | `param:"id"` | `/users/:id` |
+| Query param | `query:"q"` | `?q=foo` (ทุก method รวมถึง GET) |
+| Header | `header:"X-Tenant"` | `X-Tenant: acme` |
 | JSON body | `json:"name"` | `Content-Type: application/json` |
 | Form / multipart | `form:"name"` | `application/x-www-form-urlencoded`, `multipart/form-data` |
 | XML body | `xml:"name"` | `application/xml` |
@@ -99,11 +99,58 @@ func UpdateUser(c core.IHTTPContext) error {
 }
 ```
 
-- Uploaded files: `c.FormFile("avatar")` / `c.MultipartForm()` (echo methods).
-- Malformed JSON → `{code: "INVALID_JSON"}` (400).
-- JSON type mismatch → `{code: "INVALID_PARAMS", fields: {<field>: INVALID_TYPE}}`.
-- Bad path/query/form value → `{code: "INVALID_PARAMS"}` (400).
-- `BindOnly` binds without validating; `BindWithValidate` = bind + `req.Valid(ctx)`.
+- ไฟล์ที่ upload มา: `c.FormFile("avatar")` / `c.MultipartForm()` (method ของ echo)
+- `BindOnly` bind อย่างเดียวไม่ validate ส่วน `BindWithValidate` = bind + `req.Valid(ctx)`
+- bind ลง `map` จะได้ path, query และ body แต่ **ไม่ได้ header**: map ไม่มี tag ให้เลือกว่า
+  เอาตัวไหน ถ้าก๊อปมาทั้งหมด `Authorization` ของ caller จะติดเข้าไปใน payload
+  ให้อ่านทีละตัวด้วย `c.Request().Header.Get(...)` หรือ bind ลง struct ที่มี tag `header:`
+
+<a id="what-a-client-is-told"></a>
+
+### client ได้คำตอบอะไรกลับไป
+
+framework อ่าน body ตาม `Content-Type` (เทียบ media type โดยไม่สนตัวพิมพ์เล็กใหญ่):
+
+| ส่งมา | คำตอบ |
+|---|---|
+| JSON ที่ parse ไม่ได้ | 400 `{"code":"INVALID_JSON","message":"Must be json format"}` |
+| JSON ที่ชั้นนอกสุดผิดชนิด (`[1]` ทั้งที่ต้องเป็น object) | 400 `INVALID_JSON`, `"The request body must be an object"` |
+| field ที่ผิดชนิด | 400 `INVALID_PARAMS` `"Invalid parameters"`, field `{"code":"INVALID_TYPE","message":"The age field must be an integer","in":"body"}` — รูปแบบเดียวกับที่ `valid` render |
+| ไม่มี `Content-Type` หรือเป็นชนิดที่ไม่มีอะไรอ่านได้ (`text/plain`) | 415 `UNSUPPORTED_MEDIA_TYPE` พร้อมข้อความบอกว่าต้องส่งอะไร |
+| form, XML หรือ multipart ที่ decoder ของมันอ่านไม่ได้ | 400 `INVALID_BODY` |
+| ค่าใน path, query หรือ header ที่ใช้ไม่ได้ | 400 `INVALID_PARAMS` |
+| body ว่าง | bind เป็น `{}` — แล้ว `Valid` จะรายงานเองว่าขาดอะไร |
+
+ชื่อชนิดของ field ใช้ตามที่ JSON เรียก — `a string`, `an integer`, `a number`,
+`a boolean`, `an array`, `an object` — ไม่ใช้ชื่อแบบ Go เลย ชื่อ struct ของ request
+จึงไม่มีวันหลุดไปถึง client และเปลี่ยนได้ตามสบาย
+
+<a id="bindoptions-—-for-clients-that-predate-the-header"></a>
+
+### `BindOptions` — สำหรับ client ที่ต่อไว้ก่อนจะต้องส่ง Content-Type
+
+ถ้า client ของ service ต่อไว้กับโค้ดที่อ่านทุก body เป็น JSON อยู่ๆ จะเริ่มตอบ 415
+กลับไปไม่ได้ `HTTPOptions.Bind` เปลี่ยนวิธีอ่าน body ของทั้ง server:
+
+```go
+srv := core.NewHTTPServer(app, &core.HTTPOptions{
+    Bind: core.BindOptions{
+        AssumeJSON:  true, // no Content-Type, or text/plain → read as JSON
+        RequireBody: true, // an empty POST/PUT/PATCH → 400 INVALID_JSON, not {}
+    },
+})
+```
+
+`BindWith` ตั้งค่าเดียวกันนี้ให้ route หรือ group และชนะค่าของ server —
+แบบเดียวกับ `BodyLimit`:
+
+```go
+e.POST("/legacy/verify", h.Verify, core.BindWith(core.BindOptions{AssumeJSON: true}))
+```
+
+`AssumeJSON` มีผลเฉพาะ body ที่ไม่บอกชนิดมาเลย (หรือบอกว่า `text/plain`):
+form, XML และ multipart ยังอ่านด้วย decoder ของตัวเอง ส่วนชนิดอื่นที่ประกาศมา
+ยังได้ 415 เหมือนเดิม service ใหม่ควรปิดไว้ทั้งสองตัว
 
 ## Form (`application/x-www-form-urlencoded`)
 
@@ -159,14 +206,13 @@ func Upload(c core.IHTTPContext) error {
     fh, err := c.FormFile("document")
     if err != nil {
         // ไฟล์ที่ไม่ได้แนบมาเป็นความผิดของ client ไม่ใช่ 500
-        return errmsgs.BadRequest.WithMessage("document is required")
+        // WithCause ทำให้ body ที่ใหญ่เกินยังได้ 413
+        return errmsgs.BadRequest.WithMessage("document is required").WithCause(err)
     }
 
     // ตรวจขนาดจาก header ก่อนเปิดอ่าน — ปฏิเสธได้โดยไม่ต้องแตะ byte แม้แต่ตัวเดียว
     if fh.Size > maxUploadBytes {
-        return errmsgs.BadRequest.
-            WithCode("FILE_TOO_LARGE").
-            WithFields(map[string]any{"max_bytes": maxUploadBytes, "size": fh.Size})
+        return emsgs.FileTooLarge // 413 ที่ service ประกาศเองด้วย core.New
     }
 
     src, oErr := fh.Open()
@@ -181,6 +227,18 @@ func Upload(c core.IHTTPContext) error {
 }
 ```
 
+`c.FormFile` คืน `error` ธรรมดา ไม่ใช่ `IError` เสมอไป แยกสาเหตุได้แบบนี้:
+
+| เกิดอะไรขึ้น | error ที่ได้ | ถ้าคืน error นั้นออกไปตรงๆ |
+|---|---|---|
+| ไม่มี part ชื่อนั้น | `http.ErrMissingFile` | **500 ข้อความว่าง** ต้องแปลงเป็น 400 เอง |
+| body เกิน `BodyLimit` และบอกขนาดมาใน `Content-Length` | ไม่ได้เข้า handler เลย | 413 `REQUEST_TOO_LARGE` |
+| body เกิน `BodyLimit` ระหว่างอ่าน (upload แบบ chunked) | `errors.Is(err, core.ErrBodyTooLarge)` | 413 `REQUEST_TOO_LARGE` |
+
+`c.NewError(err, errmsgs.BadRequest)` ครอบคลุมทั้งหมด เพราะเก็บสาเหตุไว้ middleware จึงยังตอบ 413 ให้ถูก
+ส่วน `return errmsgs.BadRequest.WithMessage("document is required")` ทิ้งสาเหตุ ไฟล์ที่ใหญ่เกินแบบ chunked จึงถูกบอกว่า
+"ไม่ได้แนบไฟล์" ถ้าอยากได้ทั้งข้อความเฉพาะและ 413 ที่ถูก ต่อ `.WithCause(err)` ท้ายสุด
+
 หลายไฟล์ในคำขอเดียว:
 
 ```go
@@ -194,9 +252,11 @@ for _, fh := range form.File["pages"] {
 }
 ```
 
-⚠️ **`fh.Filename` และ content-type มาจาก client ห้ามเชื่อ** — อย่าเอาไปต่อเป็น
+::: warning
+**`fh.Filename` และ content-type มาจาก client ห้ามเชื่อ** — อย่าเอาไปต่อเป็น
 path เพื่อเขียนไฟล์ (`../../etc/...`) และอย่าใช้ตัดสินว่าไฟล์เป็นชนิดอะไร ถ้า
 ต้องรู้ชนิดจริงให้ sniff จากไม่กี่ byte แรก:
+:::
 
 ```go
 head := make([]byte, 512)
@@ -223,22 +283,27 @@ opts := c.GetPageOptions()                          // limit/page/q/order_by
 opts := c.GetPageOptionsWithAllowed("name", "created_at")  // order-by allowlist
 ```
 
-`order_by=name asc,created_at desc` parses to `["name asc", "created_at desc"]`.
+`order_by=name asc,created_at desc` แปลงเป็น `["name asc", "created_at desc"]`
 
 ค่าที่ไม่ใช่ชื่อ column ถูกทิ้งเสมอ ทั้งสองแบบ — `order_by` กลายเป็น SQL `ORDER BY`
 จริงๆ จึงไม่มีทางที่ client จะยัด subquery หรือ statement ที่สองเข้าไปได้ ส่วน allowlist
 เป็นชั้นที่สอง: จำกัดว่า sort ด้วย column ไหนได้บ้าง ใช้กับทุก endpoint ที่ client
 เข้าถึงได้ (ดู [Pagination](./database-pagination.md#allowlisting-what-can-be-sorted))
 
-## Returning errors
+<a id="returning-errors"></a>
 
-Return any `core.IError` from a handler and the framework renders it:
+## คืน error จาก handler
+
+คืน `core.IError` ตัวไหนก็ได้จาก handler แล้ว framework จะ render ให้:
 
 ```go
 return errmsgs.NotFound
 return core.New(400, "INVALID_STATE", "cannot transition")
 return ctx.NewError(dbErr, errmsgs.DBError) // logs at 500, wraps cause
 ```
+
+error ที่มาจาก repository หรือ capability อื่นควรเขียน `return err` หรือ `ctx.NewError(err, err)` ดู
+[กติกาข้อเดียว](./error-handling.md#return-err-or-newerror)
 
 ## Migrating to echo v5
 

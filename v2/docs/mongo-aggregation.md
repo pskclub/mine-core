@@ -1,8 +1,7 @@
 # Aggregation
 
-An aggregation is a list of stages, each one transforming the stream of documents
-the previous one produced. `Aggregate` runs the pipeline and decodes the result;
-`AggregateCursor` streams it.
+aggregation คือลำดับของ stage แต่ละตัวแปลงสาย document ที่ stage ก่อนหน้าส่งออกมา
+`Aggregate` รัน pipeline แล้ว decode ผลลัพธ์ให้ ส่วน `AggregateCursor` stream ผลลัพธ์ออกมา
 
 ```go
 var totals []struct {
@@ -17,16 +16,14 @@ err := ctx.DBMongo().Aggregate(&totals, "users", []bson.M{
 })
 ```
 
-> For a **typed** builder over the same thing —
-> `mongorepo.Aggregate[Row](repo).Lookup(...).Group(...).All()` — see
-> [Repository: pipelines](./mongo-repository-aggregation.md). This page is the
-> layer underneath, and the one to reach for when the pipeline is not attached to
-> a document type.
+> ถ้าอยากได้ builder **แบบมี type** ของเรื่องเดียวกันนี้
+> (`mongorepo.Aggregate[Row](repo).Lookup(...).Group(...).All()`) ดูที่
+> [Repository: pipelines](./mongo-repository-aggregation.md) หน้านี้คือชั้นที่อยู่ข้างใต้
+> และเป็นตัวที่ควรใช้เมื่อ pipeline ไม่ได้ผูกกับ type ของ document
 
 ## Decoding
 
-The `_id` of a `$group` is the grouping key, so a result struct tags it as
-`bson:"_id"`:
+`_id` ของ `$group` คือ key ที่ใช้จัดกลุ่ม struct ผลลัพธ์จึงติด tag เป็น `bson:"_id"`:
 
 ```go
 type revenueRow struct {
@@ -47,14 +44,15 @@ err := m.Aggregate(&rows, "orders", []bson.M{
 })
 ```
 
-A field with no matching `bson` tag decodes to its zero value, silently. When a
-result comes back empty-looking, the tag is the first thing to check.
+field ที่ไม่มี tag `bson` ตรงกันจะ decode ได้ zero value โดยไม่มีอะไรบอก
+ถ้าผลลัพธ์กลับมาดูว่างๆ ให้ตรวจ tag เป็นอย่างแรก
 
-## Order matters
+<a id="order-matters"></a>
 
-`$match` first, always. A pipeline that filters after a `$group` has already read
-and grouped everything it is about to throw away — and a leading `$match` is the
-only stage that can use an index.
+## ลำดับมีผล
+
+`$match` ต้องมาก่อนเสมอ pipeline ที่กรองหลัง `$group` ได้อ่านและจัดกลุ่มทุกอย่างที่กำลังจะทิ้งไปหมดแล้ว
+และ `$match` ที่อยู่หน้าสุดคือ stage เดียวที่ใช้ index ได้
 
 ```go
 // ✅ the index on status does the work
@@ -64,12 +62,11 @@ only stage that can use an index.
 {"$group": ...}, {"$match": bson.M{"_id": "paid"}}
 ```
 
-The same is true of `$project` and `$limit`: move them as early as the logic
-allows.
+`$project` กับ `$limit` ก็เหมือนกัน เลื่อนมาไว้ต้นๆ ให้มากที่สุดเท่าที่ logic ยอม
 
 ## Joins
 
-`$lookup` reads documents from another collection into an array field:
+`$lookup` อ่าน document จากอีก collection มาใส่ใน field ที่เป็น array:
 
 ```go
 type userWithOrders struct {
@@ -91,8 +88,7 @@ err := m.Aggregate(&rows, "users", []bson.M{
 })
 ```
 
-The correlated form takes a sub-pipeline, which is how the joined side gets
-filtered instead of being read whole:
+แบบ correlated รับ sub-pipeline ได้ ฝั่งที่ถูก join จึงถูกกรองก่อน ไม่ใช่อ่านมาทั้งหมด:
 
 ```go
 {"$lookup": bson.M{
@@ -109,14 +105,15 @@ filtered instead of being read whole:
 }}
 ```
 
-`$lookup` is a join Mongo executes per input document. It has no join optimiser,
-so the foreign field wants an index and the input set wants to be small — which
-is another way of saying `$match` first.
+`$lookup` คือ join ที่ Mongo รันหนึ่งครั้งต่อ document ขาเข้าหนึ่งตัว มันไม่มี join optimiser
+ฝั่ง foreign field จึงควรมี index และ document ขาเข้าควรมีน้อย พูดอีกแบบคือ `$match` ก่อน
 
-## Unwinding arrays
+<a id="unwinding-arrays"></a>
 
-`$unwind` turns one document with an *N*-element array into *N* documents. It is
-how you count, group or sort by something inside an array:
+## แตก array เป็นแถว
+
+`$unwind` เปลี่ยน document หนึ่งตัวที่มี array ขนาด *N* element ให้เป็น document *N* ตัว
+ใช้เมื่อต้องการนับ จัดกลุ่ม หรือเรียงตามของที่อยู่ข้างใน array:
 
 ```go
 type skuRow struct {
@@ -134,17 +131,17 @@ err := m.Aggregate(&rows, "orders", []bson.M{
 })
 ```
 
-A document whose array is empty or missing **disappears** at `$unwind`. When
-dropping it would under-count the result, keep it:
+document ที่ array ว่างหรือไม่มี จะ**หายไป**ตอน `$unwind` ถ้าการทิ้งมันทำให้ผลลัพธ์นับขาด ให้เก็บไว้:
 
 ```go
 {"$unwind": bson.M{"path": "$items", "preserveNullAndEmptyArrays": true}}
 ```
 
-## Several results in one pass
+<a id="several-results-in-one-pass"></a>
 
-`$facet` runs sub-pipelines over the same input, which is how a list and its
-total come back from one query:
+## หลายผลลัพธ์ในรอบเดียว
+
+`$facet` รันหลาย sub-pipeline บน input ชุดเดียวกัน จึงได้ทั้ง list และยอดรวมกลับมาจาก query เดียว:
 
 ```go
 var out []struct {
@@ -163,9 +160,8 @@ err := m.Aggregate(&out, "users", []bson.M{
 })
 ```
 
-`$facet` always produces exactly one document, so the result decodes into a
-one-element slice with arrays inside it — including `total`, which is an empty
-array when nothing matched.
+`$facet` ให้ document ออกมาตัวเดียวเสมอ ผลลัพธ์จึง decode ลง slice ที่มี element เดียว
+โดยข้างในเป็น array หลายตัว รวมถึง `total` ซึ่งเป็น array ว่างเมื่อไม่มีอะไรตรงเงื่อนไข
 
 ## Options
 
@@ -180,14 +176,15 @@ err := m.Aggregate(&rows, "events", pipeline, core.MongoAggregateOptions{
 })
 ```
 
-`AllowDiskUse` is what a report over a large collection needs. Without it, a
-`$group` or `$sort` fails at 100MB with "Sort exceeded memory limit" — reliably,
-the first time production data gets bigger than the test fixture.
+รายงานบน collection ใหญ่ต้องใช้ `AllowDiskUse` ถ้าไม่ใส่ `$group` หรือ `$sort` จะ fail ที่ 100MB ด้วย
+"Sort exceeded memory limit" และจะเกิดแน่นอนในครั้งแรกที่ข้อมูลบน production โตเกิน fixture ใน test
 
-`Comment` is worth setting on anything long-running: it is how a pipeline is
-identified in `db.currentOp()` when somebody has to decide whether to kill it.
+`Comment` ควรตั้งให้ทุกอย่างที่รันนาน เพราะเป็นตัวที่บอกใน `db.currentOp()` ว่า pipeline นี้คือตัวไหน
+ตอนที่มีคนต้องตัดสินใจว่าจะ kill มันหรือเปล่า
 
-## Streaming a large pipeline
+<a id="streaming-a-large-pipeline"></a>
+
+## stream ผลของ pipeline ใหญ่
 
 ```go
 cur, err := m.AggregateCursor("events", pipeline,
@@ -206,27 +203,32 @@ for cur.Next(m.Context()) {
         return err
     }
 }
-return ctx.NewError(cur.Err(), errmsgs.DBError)
+if err := cur.Err(); err != nil {
+    return ctx.NewError(err, errmsgs.DBError)
+}
+return nil
 ```
 
-An export that decodes into a slice first has the whole report in memory twice.
-The cursor form holds one batch.
+export ที่ decode ลง slice ก่อน จะมีรายงานทั้งฉบับอยู่ใน memory สองชุด แบบ cursor ถือแค่ batch เดียว
 
-## Writing the result somewhere
+<a id="writing-the-result-somewhere"></a>
 
-`$merge` and `$out` end a pipeline by writing to a collection — a materialised
-view, refreshed by a nightly [job](./jobs.md):
+## เขียนผลลัพธ์ลง collection
+
+`$merge` และ `$out` ปิดท้าย pipeline ด้วยการเขียนลง collection ได้เป็น materialised view
+ที่มี [job](./jobs.md) refresh ให้ทุกคืน:
 
 ```go
 {"$merge": bson.M{"into": "daily_revenue", "whenMatched": "replace"}}
 ```
 
-`$out` replaces the target collection wholesale; `$merge` updates it in place.
-Both must be the **last** stage.
+`$out` แทนที่ collection ปลายทางทั้งก้อน ส่วน `$merge` แก้ในที่เดิม
+ทั้งคู่ต้องเป็น stage **สุดท้าย**
 
-## When not to aggregate
+<a id="when-not-to-aggregate"></a>
 
-A pipeline that ends up doing the work of a query is slower than the query, and
-much harder to read. Reach for aggregation when you need grouping, joins, or a
-shape the documents do not have. For "find these documents, sorted", use
-[`Find`](./mongo-queries.md) or the [repository](./mongo-repository-queries.md).
+## เมื่อไหร่ไม่ควรใช้ aggregation
+
+pipeline ที่สุดท้ายทำงานเท่ากับ query ธรรมดา จะช้ากว่า query และอ่านยากกว่ามาก ให้ใช้ aggregation
+เมื่อต้องจัดกลุ่ม, join หรืออยากได้รูปที่ document ไม่มี ถ้าแค่ "หา document พวกนี้ เรียงลำดับด้วย"
+ให้ใช้ [`Find`](./mongo-queries.md) หรือ [repository](./mongo-repository-queries.md)

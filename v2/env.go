@@ -123,6 +123,10 @@ type ENVConfig struct {
 	// "silent" (nothing at all), "error", "warn" (slow queries and failures —
 	// the default), "info" (every statement).
 	DBLogLevel string `koanf:"db_log_level"`
+	// DBLogHideValues logs SQL with its placeholders instead of the values bound
+	// to them. A slow query is logged at the default level, so without this an
+	// ID number somebody searched for is in the log store.
+	DBLogHideValues bool `koanf:"db_log_hide_values"`
 
 	// Mongo. DB_MONGO_NAME is always required — it names the database, which is
 	// not taken from the connection string. DB_MONGO_HOST may be a

@@ -93,7 +93,10 @@ var (
 // NewRequester builds the shared HTTP client (reused, pool kept alive). env is
 // accepted for symmetry with the other constructors and may be nil.
 func NewRequester(env IENV, log ILogger) IRequester {
-	rc := resty.New().SetTimeout(30 * time.Second)
+	// no cookie jar: resty brings one by default, and this client serves every
+	// request in the process, so a session an upstream opened for one user would
+	// be sent along with the next user's call
+	rc := resty.New().SetTimeout(30 * time.Second).SetCookieJar(nil)
 	if env != nil {
 		configureRequesterRetry(rc, env.Config())
 	}

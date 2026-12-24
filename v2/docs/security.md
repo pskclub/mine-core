@@ -9,7 +9,7 @@
 
 | | รายละเอียด |
 |---|---|
-| **มาสก์ความลับก่อนส่ง Sentry** | key ที่มีคำว่า `password`, `secret`, `token`, `authorization`, `api_key`, `private`, `credential`, `dsn`, `cookie`, `session`, `signature`, `otp`, `pin`, `cvv`, `card_number`, `jwt`, `refresh`, `salt`, `seed`, `mnemonic` ถูกแทนด้วย `[redacted]` |
+| **มาสก์ความลับก่อนส่ง Sentry** | key ที่มีคำว่า `password`, `secret`, `token`, `authorization`, `api_key`, `private`, `credential`, `dsn`, `cookie`, `session`, `signature`, `otp`, `pin`, `cvv`, `card_number`, `jwt`, `refresh`, `salt`, `seed`, `mnemonic` และเอกสารระบุตัวตน (`id_card`, `citizen_id`, `national_id`, `laser_code`, `laser_id`, `passport`) ถูกแทนด้วย `[redacted]` |
 | **จำกัดขนาด body** | 10 MB โดย default → `413 REQUEST_TOO_LARGE` แทนที่จะอ่านเข้า memory จนหมดเครื่อง |
 | **ปิดช่อง slow-loris** | header ต้องส่งครบใน 20 วินาที, idle connection ถูกปิดใน 120 วินาที |
 | **error ไม่รั่วรายละเอียดภายใน** | `IError` ที่ตอบออกไปมีแค่ `code`/`message`/`fields` ส่วน cause จริงอยู่ใน log |
@@ -68,7 +68,10 @@ APP_STORAGE_SECRET_KEY=…
 - secret ที่หลุดเข้า git แล้ว **ต้องหมุน ไม่ใช่ลบ commit** — มันอยู่ใน history ของทุกคน
   ที่เคย clone ไปแล้ว
 - ค่าที่ไม่อยากให้โผล่ใน Sentry แม้จะไม่ตรงกับ key ที่มาสก์ไว้ ใส่เพิ่มได้ที่
-  [Sentry scrubbing](./sentry.md#ข้อมูลลับถูก-mask-ให้เสมอ)
+  [Sentry scrubbing](./sentry.md#ข้อมูลลับถูก-mask-ให้เสมอ) — ทั้งหมดนี้ดูจากชื่อ key เลขบัตรที่ต่ออยู่ใน
+  ข้อความ error และ log ที่ stdout [ไม่ถูกมาสก์](./sentry.md#what-scrubkeys-covers)
+- secret ที่ส่งให้ปลายทางอยู่ใน header ไม่ใช่ query string
+  ([เหตุผล](./requester.md#secret-in-the-query-string))
 
 ### 4. Rate limit ที่ทางเข้าที่แพง
 
@@ -85,9 +88,11 @@ if err == nil && n > 10 {
 middleware `core.RateLimit(app.Cache(), 10, time.Minute)` พร้อม header และ 429 ที่ถูกต้อง
 ([Middleware](./middleware.md)) โค้ดข้างบนคือสิ่งที่อยู่ข้างในมัน
 
-⚠️ cache ที่ไม่ได้ตั้งค่าไว้ **degrade เงียบ** ตามดีไซน์ แปลว่า rate limit ที่พึ่ง cache
+::: warning
+cache ที่ไม่ได้ตั้งค่าไว้ **degrade เงียบ** ตามดีไซน์ แปลว่า rate limit ที่พึ่ง cache
 จะไม่ทำงานเลยใน environment ที่ไม่มี redis — สิ่งที่ต้องกันจริงๆ (จำนวนครั้งที่กรอก OTP
 ผิด) ต้องนับใน database
+:::
 
 ### 5. Validation คือด่านแรก ไม่ใช่ด่านเดียว
 

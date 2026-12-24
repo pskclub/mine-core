@@ -34,6 +34,8 @@ See [docs/getting-started.md](./docs/getting-started.md) for a full example.
 **Start here**
 - [Why v2](./docs/why-v2.md) — what changed from v1, and what you get for it
 - [Getting started](./docs/getting-started.md) — wiring + a full controller
+- [Cheat sheet](./docs/cheatsheet.md) — the everyday code on one page
+- [Recipes](./examples/recipes/) — 40 real tasks, complete and tested
 - [Testing](./docs/testing.md) — [unit](./docs/testing-unit.md) · [integration](./docs/testing-integration.md) · [e2e](./docs/testing-e2e.md) · [mocks](./docs/testing-mock.md) · reference: [fixtures](./docs/testing-fixtures.md), [database](./docs/testing-database.md), [HTTP](./docs/testing-http.md), [jobs](./docs/testing-jobs.md), [assertions](./docs/testing-assertions.md)
 - [API + Cron jobs in one service](./docs/api-with-cron.md) — run HTTP and scheduled jobs together
 

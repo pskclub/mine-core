@@ -95,7 +95,7 @@ func Charge(c core.IHTTPContext) error {
 
     if err := gateway.Charge(); err != nil {
         // fail + report ในบรรทัดเดียว: args ท้ายสุดกลายเป็น extras ใน Sentry
-        return c.NewError(err, errmsgs.PaymentFailed, "order_id", orderID)
+        return c.NewError(err, emsgs.PaymentFailed, "order_id", orderID)
     }
     return c.JSON(200, result)
 }
@@ -159,7 +159,7 @@ config, scoped data, header, query string, JSON body, breadcrumb และ URL �
 
 ```go
 core.NewSentry(env, core.SentryOptions{
-    ScrubKeys:   []string{"citizen_id", "account_no"},  // เพิ่ม key ที่ต้อง mask
+    ScrubKeys:   []string{"phone", "account_no", "accountno"},  // เพิ่ม key ที่ต้อง mask
     ScrubValues: []string{internalAPIKey},              // mask ค่านี้ทุกที่ที่โผล่
 })
 ```
@@ -167,6 +167,25 @@ core.NewSentry(env, core.SentryOptions{
 ค่าที่เป็นความลับใน config (`DB_PASSWORD`, `JWT_SECRET`, `S3_SECRET_KEY`, …)
 ถูกใส่ใน `ScrubValues` ให้อัตโนมัติ — ต่อให้มันไปโผล่ใน error message ของ driver
 ก็ยังถูก mask
+
+<a id="what-scrubkeys-covers"></a>
+
+### `ScrubKeys` ครอบคลุมแค่ไหน
+
+มันเทียบ**ชื่อ key** ไม่ได้ดูค่า: key ที่*มี*คำนั้นอยู่ (ไม่สนตัวเล็กใหญ่) ถูกแทนทั้งค่า `phone` จึงครอบ `customer_phone` ด้วย
+เขียนด้วย `_` เสมอ (header `X-Account-No` นับเป็น `x_account_no`) และใส่แบบติดกันเพิ่มถ้า frontend ส่ง camelCase
+เพราะ `account_no` ไม่ตรงกับ `accountNo`
+
+| ที่ | `ScrubKeys` ที่เพิ่มเอง |
+|---|---|
+| header, query string ขาเข้า, JSON body, `ctx.SetData`, config, breadcrumb, Sentry Logs, metric | mask |
+| parameter ของ job และ URL ขาออก | **ไม่ mask** ใช้แค่รายการ default |
+| ข้อความของ error, ข้อความ log, path ของ URL, body ที่ไม่ใช่ JSON | **ไม่ mask** จับได้แค่ค่าใน `ScrubValues` |
+| `ID`, `Email`, `Username`, `Name` ของ user | **ไม่ mask** ส่งไปตามที่ใส่ใน `ContextUser` |
+| log ที่เราเขียนเองลง stdout | **ไม่ mask อะไรเลย** รวมถึงรายการ default |
+
+ค่าที่ห้ามหลุดจึงต้องไม่ถูกต่อเข้าไปในข้อความตั้งแต่แรก ดู
+[ไม่ให้ข้อมูลส่วนบุคคลหลุด](../examples/recipes/hide-personal-data/README.md)
 
 ## Request body
 
@@ -229,9 +248,11 @@ APP_SENTRY_TRACES_SAMPLE_RATE=0.1     # 10% ของ request
   → service ปลายทางที่ใช้ Sentry เดียวกันจะอยู่ใน trace เดียวกัน
 - `trace_id` ถูกแปะในทุกบรรทัด log ของ request นั้น → กระโดดจาก log ไป trace ไป issue ได้
 
-> ⚠️ SDK **ไม่ส่ง transaction ของ request ที่ตอบ 404** ให้โดย default (ค่า
-> `TraceIgnoreStatusCodes` ของ sentry-go ตั้งแต่ 0.37) — 404 จาก path ที่ไม่มีอยู่จริง
-> เป็น noise ที่กิน quota มากที่สุดใน service ที่เปิดอินเทอร์เน็ต
+::: warning
+SDK **ไม่ส่ง transaction ของ request ที่ตอบ 404** ให้โดย default (ค่า
+`TraceIgnoreStatusCodes` ของ sentry-go ตั้งแต่ 0.37) — 404 จาก path ที่ไม่มีอยู่จริง
+เป็น noise ที่กิน quota มากที่สุดใน service ที่เปิดอินเทอร์เน็ต
+:::
 
 สร้าง span เองได้:
 
@@ -296,8 +317,10 @@ context ที่สร้างจาก `context.Background()` เพื่อ
 ไม่มี request ให้ถาม และบรรทัดนั้นไม่ทิ้ง breadcrumb — hub ระดับ process ใช้ร่วมกันทั้ง
 process ถ้าเก็บ trail ไว้ตรงนั้น ทุก event จะได้ log ของทุก goroutine ติดไปด้วย
 
-> ⚠️ ถ้าโค้ดเดิม log บน `app.Log()` แล้วเรียก `app.Sentry().CaptureError(err)` ตามเอง
-> ตอนนี้จะได้สอง issue — ลบการเรียกเองออก
+::: warning
+ถ้าโค้ดเดิม log บน `app.Log()` แล้วเรียก `app.Sentry().CaptureError(err)` ตามเอง
+ตอนนี้จะได้สอง issue — ลบการเรียกเองออก
+:::
 
 **กติกาข้อเดียวยังเหมือนเดิม**: Logs ไม่เกี่ยวกับการตัดสินว่าอะไรคือ incident
 บรรทัดที่พก error 5xx ยังกลายเป็น event เหมือนเดิม การเปิด Logs แค่ทำให้ทุกบรรทัด
@@ -446,7 +469,7 @@ log) เปลี่ยนแค่ transport — assertion จึงเชื�
 ```go
 tracker, err := core.NewSentry(env, core.SentryOptions{
     Release:     buildVersion,
-    ScrubKeys:   []string{"citizen_id"},
+    ScrubKeys:   []string{"account_no"},
     BeforeSend: func(e *sentry.Event, hint *sentry.EventHint) *sentry.Event {
         if e.Tags["tenant"] == "loadtest" {
             return nil          // ทิ้ง event นี้

@@ -17,7 +17,7 @@ import (
 // new infrastructure. The runs table doubles as the queue.
 
 func durableRunner(app *core.App, reg *core.JobRegistry) (*core.JobRunner, core.IError) {
-	// create the tables (or take the DDL into your own migration tool)
+	// Create the tables, or take the DDL into your own migration tool.
 	if err := jobstore.Migrate(app.NewContext(context.Background()).DB()); err != nil {
 		return nil, err
 	}

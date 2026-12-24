@@ -45,8 +45,10 @@ CMD ["/main"]
 | `DB_CONNECTION_STRING=...` | `APP_DB_CONNECTION_STRING=...` |
 | `ROLE=worker` | `APP_ROLE=worker` |
 
-⚠️ prefix `APP_` ใช้กับ OS environment **เท่านั้น** — เขียน `APP_ROLE` ไว้ข้างใน
+::: warning
+prefix `APP_` ใช้กับ OS environment **เท่านั้น** — เขียน `APP_ROLE` ไว้ข้างใน
 `.env` จะ bind เป็น key `app_role` และถูกเมินเงียบๆ ดู [Configuration](./env.md)
+:::
 
 key ที่ควรตั้งต่างจาก dev เสมอ:
 
@@ -81,10 +83,12 @@ env:
 replicas: 1
 ```
 
-⚠️ **`worker` และ `all` ต้องมี replica เดียว** — scheduler queue default อยู่ใน
+::: warning
+**`worker` และ `all` ต้องมี replica เดียว** — scheduler queue default อยู่ใน
 memory ของแต่ละ process ทุก replica จึงยิงทุก cron tick ถ้าต้องการ worker
 หลายตัว ให้ย้าย queue ไปไว้ที่ database ([Jobs](./jobs.md)) หรือกันด้วย Redis lock
 (`SetNX`) ในตัว job เอง
+:::
 
 service เล็กที่ยังไม่ต้อง scale: ใช้ `APP_ROLE=all` deployment เดียว replica เดียว
 — HTTP กับ job ใช้ pool ชุดเดียวกัน
@@ -103,7 +107,8 @@ readinessProbe:
 `/healthz` **ห้ามแตะ database**: liveness ที่ query DB จะทำให้ database กระตุก
 ครั้งเดียวกลายเป็นการรีสตาร์ตทุก pod ที่ยังดีอยู่ — เปลี่ยนเหตุขัดข้องชั่วคราว
 ให้เป็นเหตุขัดข้องเต็มรูปแบบ ถ้าอยากเช็ค dependency จริงให้ทำเป็น `/readyz`
-แยกต่างหาก และผูกกับ readiness probe เท่านั้น
+แยกต่างหาก และผูกกับ readiness probe เท่านั้น โดยตั้ง `timeoutSeconds` ให้ยาวกว่า timeout ของ `/readyz`
+([Health](./health.md#kubernetes))
 
 `worker` ไม่มี HTTP port จึงไม่มี probe — ให้ดูจาก heartbeat job แทน
 ([Logging practices](./logging-practices.md#what-is-worth-a-line)) และตั้ง alert
@@ -119,8 +124,9 @@ orchestrator ไม่งั้น process จะถูก `SIGKILL` ระห�
 terminationGracePeriodSeconds: 30   # > graceful timeout ของแอป
 ```
 
-process ที่รัน job ด้วยคุม shutdown เอง ให้เทียบกับ `shutdownTimeout` ในนั้นแทน
-— ดู [Lifecycle](./lifecycle.md)
+ถ้าใช้ [`Runner`](./runner.md) กรณีแย่สุดคือ `WithDrainTimeout × 2 + WithCloseTimeout` เพราะ drain ของ HTTP
+กับของ job นับแยกกัน ค่า default รวมกันได้ 30 วินาทีพอดี ให้ตั้ง grace period เป็น 45 หรือลด timeout ลง
+ส่วน process ที่คุม shutdown เอง ให้เทียบกับ `shutdownTimeout` ในนั้นแทน — ดู [Lifecycle](./lifecycle.md)
 
 ## Migration ตอน deploy
 
@@ -154,7 +160,7 @@ environment และ release ซึ่งควรตั้งจาก CI (`AP
 - [ ] `APP_ENV` ไม่ใช่ `dev`
 - [ ] `APP_HOST` bind `0.0.0.0`
 - [ ] `ca-certificates` อยู่ใน runtime image
-- [ ] `terminationGracePeriodSeconds` > graceful timeout ของแอป
+- [ ] `terminationGracePeriodSeconds` > graceful timeout ของแอป (ใช้ `Runner`: drain × 2 + close)
 - [ ] `worker` / `all` = 1 replica
 - [ ] `/healthz` ไม่แตะ database
 - [ ] migration รันเป็น step แยกก่อน rollout
