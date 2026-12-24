@@ -34,12 +34,18 @@ LINK = re.compile(r"\]\(\s*<?([^)\s>]+)>?(?:\s+[\"'][^\"']*[\"'])?\s*\)")
 EXTERNAL = re.compile(r"^([a-z][a-z0-9+.\-]*:|//|#)", re.IGNORECASE)
 
 SKIP_DIRS = {".git", "node_modules", "dist", ".idea", ".vscode"}
+# The docs site: its links are routes, not files, and `bun run docs:build` checks
+# them on the built pages. Its sources in v2/ are checked here like the rest.
+SKIP_PATHS = {os.path.join(ROOT, "docs")}
 
 
 def markdown_files() -> list[str]:
     found = []
     for dirpath, dirnames, filenames in os.walk(ROOT):
-        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+        dirnames[:] = [
+            d for d in dirnames
+            if d not in SKIP_DIRS and os.path.join(dirpath, d) not in SKIP_PATHS
+        ]
         for name in filenames:
             if name.endswith(".md"):
                 found.append(os.path.join(dirpath, name))

@@ -65,8 +65,12 @@ go run golang.org/x/tools/cmd/gonew@latest github.com/pskclub/mine-core-template
 
 ## Documentation
 
-The framework documentation lives in [`v2/docs/`](./v2/docs) and is written in
-Thai. Good places to start:
+**[pskclub.github.io/mine-core](https://pskclub.github.io/mine-core/)** has the guides,
+40 tested recipes, a cheat sheet, the API reference and every error code, with search.
+It also publishes [rules for coding agents](https://pskclub.github.io/mine-core/v2/use-with-ai).
+
+The same guides live in [`v2/docs/`](./v2/docs). They are written in Thai. Good
+places to start:
 
 - [Why v2](./v2/docs/why-v2.md) — what changed from v1, and why
 - [Getting started](./v2/docs/getting-started.md) — wiring and a full controller

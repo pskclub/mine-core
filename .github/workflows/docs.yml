@@ -1,0 +1,87 @@
+name: Docs site
+
+# Builds the documentation site and publishes it to GitHub Pages at
+# https://pskclub.github.io/mine-core/.
+#
+#   pull request   build and check only, so a broken page never reaches master
+#   push           a change on master that the site is made of
+#   workflow_run   a finished release: the version label and the changelog page
+#                  come from the tags. A tag pushed by tag.yml starts no
+#                  workflow of its own (see release.yml), and this event runs on
+#                  master, the only branch the github-pages environment accepts
+#
+# Publishing needs Settings -> Pages -> Source: GitHub Actions, once. Until then
+# the build runs and the deploy job fails.
+on:
+  pull_request:
+    paths: &site
+      - "docs/**"
+      - "scripts/**"
+      - "changelog/**"
+      - "v2/**"
+      - "package.json"
+      - "bun.lock"
+      - ".github/workflows/docs.yml"
+  push:
+    branches: [master]
+    paths: *site
+  workflow_run:
+    workflows: [Tag release, Release]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer commit replaces a build that has not finished, except on master, where
+# a deployment already under way is left to complete.
+concurrency:
+  group: docs-${{ github.event.pull_request.number || 'site' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: docs · site
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The changelog page and the version label are read from the tags.
+          fetch-depth: 0
+
+      # The API reference is generated from the v2 source by a Go program.
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: v2/go.mod
+          cache: false
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+
+      - run: bun install --frozen-lockfile
+
+      # Fails on a dead link or anchor, a page missing from the menu, a name the
+      # framework does not have, or anything shaped like a token.
+      - name: Build and check
+        run: bun run docs:build
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: docs/.vitepress/dist
+
+  deploy:
+    name: docs · deploy
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

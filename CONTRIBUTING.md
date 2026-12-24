@@ -192,6 +192,28 @@ fixing one of those and deleting its rule is a welcome first contribution.
 - Anything a user of the framework would notice needs a docs change in the same
   PR.
 
+### The docs site
+
+<https://pskclub.github.io/mine-core/> is built from those same files, plus the
+examples and the doc comments in the source, by VitePress and the scripts in
+[`scripts/`](./scripts). You need [Bun](https://bun.sh).
+
+```sh
+make docs-dev   # localhost:9000/mine-core/, reloads as you edit
+make docs       # the full build CI runs on every PR
+```
+
+- A new page in `v2/docs/` also goes in the menu,
+  [`docs/.vitepress/sidebar-v2.ts`](./docs/.vitepress/sidebar-v2.ts). The build
+  fails until it does.
+- To show code from an example, put a link to its region on a line of its own:
+  `[order.go · create](./order.go#create)`. GitHub shows the link; the site shows
+  the code between `// #region create` and `// #endregion create`.
+- To give a heading a fixed address, put `<a id="my-id"></a>` and a blank line
+  before it.
+- Notes for a release go in [`changelog/`](./changelog/README.md); the rest of the
+  changelog page comes from the commits.
+
 ## Commits and pull requests
 
 1. Fork, branch from `master`, and open the PR against `master`.

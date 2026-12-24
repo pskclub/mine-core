@@ -1,0 +1,300 @@
+/**
+ * Brand: emerald, the gem in the logo.
+ *
+ * The bright shades are for fills and dark mode. On white they fall under AA
+ * contrast, so anything text-sized in light mode uses the deep one.
+ */
+:root {
+  --vp-c-brand-1: #047857;
+  --vp-c-brand-2: #059669;
+  --vp-c-brand-3: #10b981;
+  --vp-c-brand-soft: rgba(16, 185, 129, 0.14);
+
+  --vp-button-brand-border: transparent;
+  --vp-button-brand-bg: var(--vp-c-brand-1);
+  --vp-button-brand-hover-border: transparent;
+  --vp-button-brand-hover-bg: #065f46;
+  --vp-button-brand-active-border: transparent;
+  --vp-button-brand-active-bg: #064e3b;
+}
+
+.dark {
+  --vp-c-brand-1: #34d399;
+  --vp-c-brand-2: #10b981;
+  --vp-c-brand-3: #059669;
+  --vp-c-brand-soft: rgba(16, 185, 129, 0.16);
+
+  --vp-button-brand-bg: #047857;
+  --vp-button-brand-hover-bg: #065f46;
+  --vp-button-brand-active-bg: #064e3b;
+}
+
+/**
+ * Type
+ *
+ * Inter has no Thai glyphs, so Thai fell back to whatever each machine had —
+ * a different face, weight and height on Mac, Windows and Android. Only the Thai
+ * subset is downloaded; Latin text still renders in Inter.
+ */
+:root {
+  --vp-font-family-base: 'Inter', 'Noto Sans Thai Variable', ui-sans-serif, system-ui, sans-serif;
+}
+
+.vp-doc p,
+.vp-doc li {
+  text-wrap: pretty;
+}
+
+/**
+ * Home hero
+ */
+:root {
+  --vp-home-hero-name-color: transparent;
+  --vp-home-hero-name-background: linear-gradient(120deg, #064e3b 20%, #059669);
+}
+
+.dark {
+  --vp-home-hero-name-background: linear-gradient(120deg, #34d399 20%, #a7f3d0);
+}
+
+/* The image slot is sized for a square logo and sits above the text on small
+   screens; a code sample needs the room and reads after the heading. */
+.VPHero.has-image .image {
+  order: 3;
+  margin: 32px 0 0;
+  min-width: 0;
+}
+
+.VPHero.has-image .image-container {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin: 0;
+  transform: none;
+}
+
+.hero-code div[class*='language-'] {
+  margin: 0;
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 12px;
+}
+
+@media (min-width: 960px) {
+  .VPHero.has-image .container {
+    align-items: center;
+    gap: 48px;
+  }
+
+  .VPHero.has-image .main {
+    width: auto;
+    max-width: none;
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  .VPHero.has-image .image {
+    order: 2;
+    flex: 1 1 0;
+    margin: 0;
+    min-height: 0;
+  }
+
+  .hero-code code {
+    font-size: 13px;
+  }
+}
+
+.VPHero.has-image .heading .text {
+  text-wrap: balance;
+}
+
+.VPHero.has-image .tagline,
+.VPFeature .details {
+  text-wrap: pretty;
+}
+
+.VPFeature .icon svg {
+  width: 24px;
+  height: 24px;
+  fill: none;
+  stroke: var(--vp-c-brand-1);
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* The hero and the feature grid are capped at 1152px; align the markdown that
+   follows them so the whole page reads as one column instead of two widths. */
+.VPHome .vp-doc.container {
+  max-width: 1152px;
+}
+
+/* Feature cards are links — give them a little lift on hover. */
+.VPHome .VPFeature.link {
+  transition: border-color 0.25s, background-color 0.25s, transform 0.25s;
+}
+
+.VPHome .VPFeature.link:hover {
+  transform: translateY(-2px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .VPHome .VPFeature.link {
+    transition: none;
+  }
+
+  .VPHome .VPFeature.link:hover {
+    transform: none;
+  }
+}
+
+/**
+ * Task index on /v2/ — a plain list in markdown, laid out as link cards.
+ */
+.vp-doc .task-list h2 {
+  margin: 32px 0 12px;
+  padding-top: 0;
+  border-top: 0;
+  font-size: 18px;
+}
+
+.vp-doc .task-list ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.vp-doc .task-list li {
+  margin: 0;
+}
+
+.vp-doc .task-list a {
+  display: block;
+  height: 100%;
+  padding: 12px 16px;
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 8px;
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.6;
+  color: var(--vp-c-text-2);
+  text-decoration: none;
+  transition: border-color 0.25s;
+}
+
+.vp-doc .task-list a:hover {
+  border-color: var(--vp-c-brand-1);
+}
+
+.vp-doc .task-list strong {
+  display: block;
+  font-size: 15px;
+  color: var(--vp-c-brand-1);
+}
+
+/* checklists: `- [ ]` (lib/task-list.ts) */
+.vp-doc li.task {
+  margin-left: -1.25rem;
+  list-style: none;
+}
+
+.vp-doc li.task label {
+  display: flex;
+  gap: 10px;
+  cursor: pointer;
+}
+
+.vp-doc li.task input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 6px;
+  accent-color: var(--vp-c-brand-1);
+}
+
+.vp-doc li.task input:checked + span {
+  color: var(--vp-c-text-2);
+}
+
+/**
+ * Changelog pages. The markup comes from lib/changelog.ts, which wraps the plain
+ * markdown of CHANGELOG.md, so it is styled here rather than in a component.
+ */
+.vp-doc .cl-minor > h2 {
+  margin-top: 40px;
+  font-size: 24px;
+}
+
+.vp-doc .cl-release {
+  margin-top: 24px;
+  padding: 20px 0 0 20px;
+  border-left: 2px solid var(--vp-c-divider);
+}
+
+.vp-doc .cl-release > h3 {
+  display: inline-block;
+  margin: 0 12px 0 0;
+  font-size: 18px;
+  line-height: 28px;
+}
+
+/* date and compare link share the heading's line until they no longer fit */
+.vp-doc .cl-release > h3 + p {
+  display: inline-block;
+  margin: 0;
+  font-size: 13px;
+  line-height: 28px;
+  color: var(--vp-c-text-2);
+}
+
+.vp-doc .cl-section > h4 {
+  margin: 16px 0 0;
+  font-size: 14px;
+  color: var(--vp-c-text-2);
+}
+
+.vp-doc .cl-section ul {
+  margin: 8px 0 0;
+  overflow-wrap: anywhere;
+}
+
+/* commit hashes are for following up, not for reading */
+.vp-doc .cl-section a[href*='/commit/'] {
+  font-family: var(--vp-font-family-mono);
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--vp-c-text-2);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.vp-doc .cl-section a[href*='/commit/']:hover {
+  color: var(--vp-c-brand-1);
+  text-decoration: underline;
+}
+
+.vp-doc .cl-section a[href*='/commit/']::after {
+  display: none;
+}
+
+.vp-doc .cl-section.is-breaking {
+  margin-top: 12px;
+  padding: 12px 16px 14px;
+  border-radius: 8px;
+  background: var(--vp-c-warning-soft);
+}
+
+.vp-doc .cl-section.is-breaking > h4 {
+  margin-top: 0;
+  color: var(--vp-c-warning-1);
+}
+
+/* "only what I must change": the filter hides whole releases, this hides the rest
+   of the ones that stay */
+.cl-filter.only-breaking ~ .cl-minor .cl-section:not(.is-breaking),
+.cl-filter.only-breaking ~ .cl-minor .cl-release > h3 + p ~ p {
+  display: none;
+}
