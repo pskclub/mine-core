@@ -42,7 +42,7 @@ INTEGRATION_ENV := \
 
 .DEFAULT_GOAL := help
 .PHONY: help check test test-race test-integration test-v1 services-up services-down \
-        lint fmt tidy tidy-check vuln links tag tag-v1
+        lint fmt tidy tidy-check vuln links docs docs-dev tag tag-v1
 
 help: ## Show this help
 	@awk 'BEGIN { FS = ":.*## " } /^[a-zA-Z0-9_-]+:.*## / { printf "  %-18s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -94,6 +94,12 @@ vuln: ## govulncheck both modules
 
 links: ## Check relative links in every markdown file
 	$(PYTHON) scripts/check-links.py
+
+docs: ## Build the docs site and check every page (needs bun)
+	bun install --frozen-lockfile && bun run docs:build
+
+docs-dev: ## Serve the docs site on localhost:9000/mine-core/ with live reload (needs bun)
+	bun install --frozen-lockfile && bun run docs:dev
 
 tag: ## Tag + push the next v2 release (LEVEL=patch|minor); prefer the Tag release workflow
 	./tag v2 $(LEVEL)

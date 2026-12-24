@@ -21,6 +21,8 @@
   - changed-files:
       - any-glob-to-any-file:
           - "**/*.md"
+          - "docs/**"
+          - "changelog/**"
 
 "area: ci":
   - changed-files:

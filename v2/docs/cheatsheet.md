@@ -36,7 +36,7 @@ field เป็น pointer เพื่อแยก "ไม่ได้ส่ง
 [cheatsheet.go · handler](../examples/cheatsheet/cheatsheet.go#handler)
 
 `return err` ได้เลยสำหรับ `core.IError` ทุกตัว server ตอบ status, code และ field ที่ผิดให้เอง
-ความหมายของแต่ละ code อยู่ใน[หน้า Error handling](./error-handling.md)
+ความหมายของแต่ละ code อยู่ใน[หน้า Error codes](https://pskclub.github.io/mine-core/v2/error-codes)
 
 <a id="service"></a>
 

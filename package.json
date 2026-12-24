@@ -1,0 +1,15 @@
+{
+  "type": "module",
+  "scripts": {
+    "docs:sync": "bun scripts/sync-v2-docs.mjs && bun scripts/sync-changelog.mjs",
+    "docs:dev": "bun run docs:sync && vitepress dev docs --port 9000",
+    "docs:build": "bun run docs:sync && vitepress build docs && bun run docs:ai && bun run docs:check",
+    "docs:ai": "bun scripts/ai-kit.mjs --check && bun scripts/build-ai-files.mjs",
+    "docs:check": "bun scripts/check-docs-links.mjs && bun scripts/check-docs-symbols.mjs",
+    "docs:preview": "vitepress preview docs --port 9000"
+  },
+  "devDependencies": {
+    "@fontsource-variable/noto-sans-thai": "^5.3.1",
+    "vitepress": "^1.6.4"
+  }
+}
