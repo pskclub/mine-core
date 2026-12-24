@@ -23,7 +23,7 @@ import (
 // Against MinIO:
 //
 //	docker run -p 9000:9000 -e MINIO_ROOT_USER=minioadmin \
-//	  -e MINIO_ROOT_PASSWORD=minioadmin minio/minio server /data
+//	  -e MINIO_ROOT_PASSWORD=minioadmin pgsty/silo:RELEASE.2026-12-16T00-00-00Z server /data
 //	APP_S3_ENDPOINT=127.0.0.1:9000 APP_S3_ACCESS_KEY=minioadmin \
 //	  APP_S3_SECRET_KEY=minioadmin APP_S3_BUCKET=coretest \
 //	  APP_S3_FORCE_PATH_STYLE=true make test-integration

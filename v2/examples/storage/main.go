@@ -16,7 +16,8 @@
 // metadata, prefixes, listing and Stat — everything except signatures,
 // multipart and bucket policy. To point it at a real one:
 //
-//	docker run -p 9000:9000 minio/minio server /data
+//	docker run -p 9000:9000 -e MINIO_ROOT_USER=minioadmin \
+//	  -e MINIO_ROOT_PASSWORD=minioadmin pgsty/silo:RELEASE.2026-12-16T00-00-00Z server /data
 //
 //	APP_S3_ENDPOINT=127.0.0.1:9000 APP_S3_BUCKET=coretest \
 //	  APP_S3_ACCESS_KEY=minioadmin APP_S3_SECRET_KEY=minioadmin \

@@ -209,11 +209,14 @@ require.ErrorIs(t, err, core.ErrStorageDisabled)
 | `S3()` | คืน **nil** |
 
 รัน driver ตัวจริงกับ MinIO ด้วย `make test-integration` โดยตั้ง key `S3_*` ไว้
+image ข้างล่างคือ Silo ซึ่งเป็น fork ของ MinIO ที่ยังมีคนดูแล เพราะ `minio/minio`
+ดึงแบบไม่ล็อกอินไม่ได้แล้ว
 ดูส่วนหัวของ `s3_integration_test.go` และ
 [Integration tests](./testing-integration.md)
 
 ```sh
-docker run -p 9000:9000 minio/minio server /data
+docker run -p 9000:9000 -e MINIO_ROOT_USER=minioadmin \
+  -e MINIO_ROOT_PASSWORD=minioadmin pgsty/silo:RELEASE.2026-12-16T00-00-00Z server /data
 APP_S3_ENDPOINT=127.0.0.1:9000 APP_S3_BUCKET=coretest \
   APP_S3_ACCESS_KEY=minioadmin APP_S3_SECRET_KEY=minioadmin \
   APP_S3_FORCE_PATH_STYLE=true make test-integration
