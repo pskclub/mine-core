@@ -29,6 +29,7 @@ func TestNewEnvPath_bindsPrefixedEnvVars(t *testing.T) {
 }
 
 func TestNewEnvPath_loadsDotEnvFile(t *testing.T) {
+	clearAppEnv(t) // a variable would win over the file
 	dir := t.TempDir()
 	content := "ENV=dev\nSERVICE=from-file\nDB_HOST=file-host\nLOG_SIMPLE=true\n"
 	require.NoError(t, os.WriteFile(filepath.Join(dir, ".env"), []byte(content), 0o600))

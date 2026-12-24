@@ -9,9 +9,9 @@
 // the driver handle scoped to this document's collection.
 //
 //	type User struct {
-//	    ID     string `bson:"_id,omitempty" json:"id"`
-//	    Email  string `bson:"email"         json:"email"`
-//	    Status string `bson:"status"        json:"status"`
+//	    ID     bson.ObjectID `bson:"_id,omitempty" json:"id"`
+//	    Email  string        `bson:"email"         json:"email"`
+//	    Status string        `bson:"status"        json:"status"`
 //	}
 //
 //	func (User) CollectionName() string { return "users" }
@@ -843,6 +843,26 @@ func idField(value reflect.Value) (reflect.Value, bool) {
 	return reflect.Value{}, false
 }
 
+// appendField adds doc's field to values when doc is a document that has it.
+//
+// Both spellings matter: a row decoded into bson.M is a map only at the top, and
+// driver v2 decodes every document nested inside it as a bson.D.
+func appendField(values []any, doc any, field string) []any {
+	switch typed := doc.(type) {
+	case bson.M:
+		if found, ok := typed[field]; ok {
+			return append(values, found)
+		}
+	case bson.D:
+		for _, element := range typed {
+			if element.Key == field {
+				return append(values, element.Value)
+			}
+		}
+	}
+	return values
+}
+
 // lookupPath reads a dotted field out of a decoded document, following the way
 // Mongo itself reads one: a segment applied to an array reaches into every
 // element, so "items.sku" on a document with three items yields three values.
@@ -852,26 +872,16 @@ func lookupPath(row bson.M, path string) []any {
 		next := make([]any, 0, len(current))
 		for _, value := range current {
 			switch typed := value.(type) {
-			case bson.M:
-				if found, ok := typed[segment]; ok {
-					next = append(next, found)
-				}
 			case bson.A:
 				for _, element := range typed {
-					if doc, ok := element.(bson.M); ok {
-						if found, ok := doc[segment]; ok {
-							next = append(next, found)
-						}
-					}
+					next = appendField(next, element, segment)
 				}
 			case []any:
 				for _, element := range typed {
-					if doc, ok := element.(bson.M); ok {
-						if found, ok := doc[segment]; ok {
-							next = append(next, found)
-						}
-					}
+					next = appendField(next, element, segment)
 				}
+			default:
+				next = appendField(next, value, segment)
 			}
 		}
 		current = next

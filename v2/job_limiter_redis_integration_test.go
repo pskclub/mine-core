@@ -4,6 +4,7 @@ package core
 
 import (
 	"context"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -142,6 +143,26 @@ func TestRedisLimiter_heartbeatKeepsALongRunsSlot(t *testing.T) {
 
 	release()
 	assert.Equal(t, 0, l.Count(ctx, "job:slow"))
+}
+
+func TestRedisLimiter_releaseBeatsARenewalInFlight(t *testing.T) {
+	// the lease makes the heartbeat tick every millisecond, so releases keep
+	// landing while a renewal is on its way to redis
+	l := newRedisTestLimiter(t, WithLimiterLease(3*time.Millisecond))
+	ctx := context.Background()
+
+	for i := range 300 {
+		key := "job:short:" + strconv.Itoa(i)
+		release, ok := l.Acquire(ctx, key, 1)
+		require.True(t, ok)
+		time.Sleep(time.Millisecond)
+		release()
+
+		// Count ignores a lapsed lease, so look at the member itself
+		held, err := l.(*redisLimiter).rdb.ZCard(ctx, l.(*redisLimiter).key(key)).Result()
+		require.NoError(t, err)
+		require.Zero(t, held, "a finished run holds no slot, or the next one waits a whole lease")
+	}
 }
 
 func TestRedisLimiter_releaseIsIdempotent(t *testing.T) {

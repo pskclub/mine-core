@@ -44,6 +44,9 @@ jobs:
         run: make services-up
 
       - name: go test -tags=integration
+        # bash named explicitly is what turns on pipefail. Without it the step
+        # takes tee's exit code, and a failing test is a green run.
+        shell: bash
         env:
           # A real LLM provider costs money per call. Pull requests never run the
           # AI suite (fork PRs could not anyway, having no secrets); it runs on

@@ -334,6 +334,21 @@ func TestLookupPath_flattensArrays(t *testing.T) {
 	assert.Equal(t, []any{"a", "b"}, lookupPath(tags, "tags"))
 }
 
+func TestLookupPath_readsWhatTheDriverDecodes(t *testing.T) {
+	// the rows Pluck walks come out of the driver, which nests bson.D in a bson.M
+	raw, err := bson.Marshal(bson.M{
+		"profile": bson.M{"city": "BKK"},
+		"items":   bson.A{bson.M{"sku": "A"}, bson.M{"sku": "B"}},
+	})
+	require.NoError(t, err)
+	var row bson.M
+	require.NoError(t, bson.Unmarshal(raw, &row))
+
+	assert.Equal(t, []any{"BKK"}, lookupPath(row, "profile.city"))
+	assert.Equal(t, []any{"A", "B"}, lookupPath(row, "items.sku"))
+	assert.Nil(t, lookupPath(row, "profile.zip"))
+}
+
 func TestRepo_updateOptionsReachTheDriver(t *testing.T) {
 	// a positional "$[name]" update is useless without its array filters
 	fake := &recordingMongo{}
