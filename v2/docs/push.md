@@ -59,7 +59,7 @@ iOS ทิ้งมัน
 
 ## ตั้งค่าต่อ platform
 
-สี่อย่างที่ใช้บ่อยพอที่จะไม่ต้องสร้าง config เอง:
+field ที่ใช้บ่อยพอที่จะไม่ต้องสร้าง config เอง:
 
 ```go
 badge := 3
@@ -69,13 +69,53 @@ core.PushMessage{
     Sound:       "ping.caf",
     Badge:       &badge,                  // pointer เพราะ 0 = ล้าง badge
     ChannelID:   "orders",                // Android notification channel
-    TTL:         5 * time.Minute,         // ไม่ส่งถ้าช้าเกินไป
-    CollapseKey: "order-1",               // ทับ message เก่าที่ยังไม่ถึง
+    TTL:         5 * time.Minute,         // ไม่ส่งถ้าช้าเกินไป (Android เท่านั้น)
+    CollapseKey: "order-1",               // ทับ message เก่าที่ยังไม่ถึง (Android เท่านั้น)
 }
 ```
 
-⚠️ `PushPriorityHigh` เก็บไว้ใช้กับ message ที่คนกำลังรออยู่จริงๆ — provider throttle
+แต่ละ field มีผลไม่ครบทุก platform:
+
+| field | Android | iOS | Web |
+|---|---|---|---|
+| `Priority` | ✓ | ✓ | – |
+| `Sound` | ✓ | ✓ | – |
+| `Badge` | – | ✓ | – |
+| `ChannelID` | ✓ | – | – |
+| `TTL` | ✓ | **–** | **–** |
+| `CollapseKey` | ✓ | **–** | **–** |
+
+::: warning
+**`TTL` และ `CollapseKey` ไม่มีผลบน iOS และ Web** และไม่มี error บอก OTP ที่ตั้ง `TTL: 5 * time.Minute`
+จึงยังเด้งบน iPhone ที่เพิ่งต่อเน็ตหลังหมดอายุไปแล้ว ต้องใส่ header ของ platform นั้นเอง:
+
+```go
+expires := time.Now().Add(5 * time.Minute)
+
+core.PushMessage{
+    Title: "รหัส OTP", Body: "เปิดแอปเพื่อดูรหัส",
+    TTL: 5 * time.Minute, CollapseKey: "otp",       // Android
+    APNS: &messaging.APNSConfig{
+        Headers: map[string]string{
+            "apns-priority":    "10",
+            "apns-expiration":  strconv.FormatInt(expires.Unix(), 10),
+            "apns-collapse-id": "otp",
+        },
+        Payload: &messaging.APNSPayload{Aps: &messaging.Aps{Sound: "default"}},
+    },
+    Web: &messaging.WebpushConfig{
+        Headers: map[string]string{"TTL": "300", "Topic": "otp"},
+    },
+}
+```
+
+พอใส่ `APNS` เอง `Priority`, `Sound` และ `Badge` ข้างบนจะไม่ถูกเติมให้ iOS อีก จึงต้องใส่ให้ครบในก้อนนี้
+:::
+
+::: warning
+`PushPriorityHigh` เก็บไว้ใช้กับ message ที่คนกำลังรออยู่จริงๆ — provider throttle
 sender ที่ mark ทุกอย่างเป็น high
+:::
 
 ต้องการมากกว่านั้นใส่ config ของ platform นั้นตรงๆ — ตัวที่ใส่เองจะถูกใช้ทั้งก้อน และ
 field ย่อข้างบนจะไม่ยุ่งกับ platform นั้น:

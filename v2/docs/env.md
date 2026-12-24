@@ -63,9 +63,11 @@ FIREBASE_CREDENTIAL="{
 
 `APP_ENV=test` → อ่าน `test.env` แทน `.env`
 
-> ⚠️ ค่านี้ถูกอ่านจาก **OS environment เท่านั้น** — ใส่ `ENV=test` ในไฟล์ `.env`
-> ไม่ทำให้สลับไปอ่าน `test.env` (ตอนนั้นยังไม่ได้อ่านไฟล์เลย) ตอนรัน test ให้ใช้
-> `APP_ENV=test go test ./...` หรือ `t.Setenv("APP_ENV", "test")`
+::: warning
+ค่านี้ถูกอ่านจาก **OS environment เท่านั้น** — ใส่ `ENV=test` ในไฟล์ `.env`
+ไม่ทำให้สลับไปอ่าน `test.env` (ตอนนั้นยังไม่ได้อ่านไฟล์เลย) ตอนรัน test ให้ใช้
+`APP_ENV=test go test ./...` หรือ `t.Setenv("APP_ENV", "test")`
+:::
 
 ค่าที่ยอมรับคือ `dev` / `test` / `mock` / `prod` หรือปล่อยว่าง —
 นอกจากนี้ `NewEnv` คืน error `INVALID_CONFIG` ทันที
@@ -161,6 +163,7 @@ FIREBASE_CREDENTIAL="{
 | `DB_USER` | string | *(ว่าง)* | user |
 | `DB_PASSWORD` | string | *(ว่าง)* | password — ถูก mask ในทุก Sentry event เสมอ |
 | `DB_LOG_LEVEL` | string | ตาม `LOG_LEVEL` | คุมปริมาณ log ของ SQL แยกจาก `LOG_LEVEL` — `silent` (ปิดสนิท, `off`/`false` ก็ได้) / `error` / `warn` (เฉพาะ slow + fail) / `info` (ทุก statement) ดู [Query logging](./database-logging.md) |
+| `DB_LOG_HIDE_VALUES` | bool | `false` | log SQL แบบ placeholder ไม่ใส่ค่าจริง — เปิดใน service ที่เก็บข้อมูลส่วนบุคคล |
 | `DB_SSLMODE` | string | `disable` | เฉพาะ postgres: `disable` / `require` / `verify-full` … |
 
 - scheme ที่เดา driver ได้: `postgres://`, `postgresql://`, `mysql://`

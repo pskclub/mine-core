@@ -1,8 +1,8 @@
 # Testing
 
-Tests need no redis. `core.NewMemoryCache()` is a real cache in the same process
-— same encoding, real expiry, atomic counters, working locks and pub/sub — so the
-whole cache path is exercised for real rather than stubbed out.
+test ไม่ต้องมี redis `core.NewMemoryCache()` เป็น cache จริงที่อยู่ใน process เดียวกัน —
+encode แบบเดียวกัน หมดอายุจริง counter เป็น atomic lock กับ pub/sub ใช้งานได้ —
+เส้นทางของ cache ทั้งหมดจึงถูกทดสอบจริง ไม่ใช่แค่ stub ไว้
 
 ```go
 func TestCachesTheUser(t *testing.T) {
@@ -23,17 +23,18 @@ func TestCachesTheUser(t *testing.T) {
 }
 ```
 
-## Which backend for which test
+<a id="which-backend-for-which-test"></a>
 
-| Backend | Use it for |
+## test แบบไหนใช้ backend ไหน
+
+| Backend | ใช้กับ |
 |---|---|
-| `NewMemoryCache()` | almost every test: fast, hermetic, no container |
-| `NewNoopCache()` | asserting the code still works with no cache at all |
-| real redis (`make test-integration`) | the cluster/sentinel path, and anything that has to be believed |
+| `NewMemoryCache()` | test เกือบทั้งหมด: เร็ว ไม่พึ่งของภายนอก ไม่ต้องมี container |
+| `NewNoopCache()` | ยืนยันว่าโค้ดยังทำงานได้เมื่อไม่มี cache เลย |
+| redis จริง (`make test-integration`) | เส้นทาง cluster/sentinel และทุกอย่างที่ผลต้องเชื่อถือได้จริง |
 
-The disabled cache is worth an explicit test on any path that has to survive
-without redis — it is the environment a developer's laptop and a minimal
-deployment both run in:
+เส้นทางไหนต้องอยู่รอดได้เมื่อไม่มี redis ควรมี test ของ disabled cache แยกออกมาให้ชัด —
+เพราะทั้ง laptop ของ dev และ deployment ขนาดเล็กสุดต่างก็รันใน environment แบบนี้:
 
 ```go
 func TestWorksWithoutCache(t *testing.T) {
@@ -46,27 +47,29 @@ func TestWorksWithoutCache(t *testing.T) {
 }
 ```
 
-## What the memory cache does not prove
+<a id="what-the-memory-cache-does-not-prove"></a>
 
-It is one process. Anything whose *point* is coordination between processes is
-not being tested:
+## สิ่งที่ memory cache พิสูจน์ไม่ได้
 
-| Passes in memory, can still be wrong | Because |
+มันคือ process เดียว อะไรที่ *หัวใจ* อยู่ที่การประสานงานระหว่าง process จึงไม่ได้ถูกทดสอบ:
+
+| ผ่านใน memory แต่ยังผิดได้ | เพราะ |
 |---|---|
-| a distributed lock | there is only one holder to begin with |
-| a rate limit | one counter, one process — the fleet has *N* |
-| pub/sub fan-out to other replicas | every subscriber is in this process |
-| a cluster-routed `MGet` | no slots, no cross-slot commands |
-| `Redis()` | it returns **nil** on the memory backend |
+| distributed lock | มีผู้ถือ lock ได้รายเดียวมาตั้งแต่แรก |
+| rate limit | counter เดียว process เดียว — ของจริงมี *N* ตัว |
+| pub/sub ที่กระจายไป replica อื่น | subscriber ทุกตัวอยู่ใน process นี้ |
+| `MGet` ที่ route ผ่าน cluster | ไม่มี slot ไม่มีคำสั่งที่คร่อม slot |
+| `Redis()` | คืน **nil** บน memory backend |
 
-A test that calls `Redis()` needs the real thing. So does anything asserting on
-redis-specific behaviour — eviction policy, memory limits, `SCAN` cursor
-semantics under concurrent writes.
+test ที่เรียก `Redis()` ต้องใช้ของจริง test ที่ตรวจพฤติกรรมเฉพาะของ redis ก็เช่นกัน —
+นโยบาย eviction, เพดาน memory, พฤติกรรมของ cursor ใน `SCAN` ระหว่างที่มีการเขียนพร้อมกัน
 
-## Asserting on what was cached
+<a id="asserting-on-what-was-cached"></a>
 
-The memory cache is inspectable like any other, which is the easiest way to
-assert a caching path did what it claimed:
+## ตรวจว่า cache อะไรไว้
+
+memory cache เปิดดูข้างในได้เหมือน cache ตัวอื่น ซึ่งเป็นวิธีที่ง่ายที่สุดในการยืนยันว่า
+เส้นทางที่ใช้ cache ทำตามที่บอกไว้จริง:
 
 ```go
 // it was stored
@@ -83,10 +86,12 @@ require.NoError(t, updateUser(ctx, &u))
 require.ErrorIs(t, c.Get("user:1", &u), core.ErrCacheMiss)
 ```
 
-## Counting loader calls
+<a id="counting-loader-calls"></a>
 
-The assertion that actually matters for a cache is "the expensive thing ran
-once", and it needs no cache internals at all:
+## นับจำนวนครั้งที่เรียก loader
+
+assertion ที่สำคัญจริงๆ ของ cache คือ "งานที่ต้นทุนสูงรันครั้งเดียว"
+ซึ่งเขียนได้โดยไม่ต้องแตะข้างในของ cache เลย:
 
 ```go
 var calls int32
@@ -101,12 +106,12 @@ _, _ = core.Remember(c, "user:1", time.Minute, load)
 require.Equal(t, int32(1), atomic.LoadInt32(&calls))
 ```
 
-The same test against `NewNoopCache()` should see **2**. Running it both ways is
-what pins down that the caching is real and that the code survives without it.
+test เดียวกันนี้ถ้ารันกับ `NewNoopCache()` ควรได้ **2** การรันทั้งสองแบบคือสิ่งที่ยืนยันว่า
+cache ทำงานจริง และโค้ดอยู่รอดได้เมื่อไม่มีมัน
 
 ## Expiry
 
-The memory cache expires for real, so a short TTL is testable without waiting:
+memory cache หมดอายุจริง จึงทดสอบ TTL สั้นๆ ได้โดยไม่ต้องรอ:
 
 ```go
 require.NoError(t, c.Set("k", "v", 50*time.Millisecond))
@@ -114,14 +119,13 @@ time.Sleep(80 * time.Millisecond)
 require.ErrorIs(t, c.Get("k", new(string)), core.ErrCacheMiss)
 ```
 
-Keep these rare and keep the durations small. A suite that sleeps its way through
-TTL assertions gets slow, and sleeping tests are the first ones to go flaky on a
-loaded CI runner.
+ใช้ test แบบนี้ให้น้อยและตั้งเวลาให้สั้น ชุด test ที่ sleep เพื่อรอ TTL ไปเรื่อยๆ จะช้า
+และ test ที่ sleep มักเป็นกลุ่มแรกที่เริ่ม flaky เมื่อ CI runner งานแน่น
 
 ## Pub/Sub
 
-The memory cache carries an in-process broker, so subscriber tests need no redis
-either — see [Pub/Sub → testing](./pubsub-patterns.md#testing).
+memory cache มี broker อยู่ใน process ด้วย test ของ subscriber จึงไม่ต้องมี redis เช่นกัน —
+ดู [Pub/Sub → testing](./pubsub-patterns.md#testing)
 
 ```go
 c := core.NewMemoryCache()
@@ -136,12 +140,12 @@ require.NoError(t, c.PubSub().Publish("user.updated", user))
 
 ## Integration tests
 
-The real driver runs against a real redis under the `integration` tag:
+driver ตัวจริงรันกับ redis จริงภายใต้ tag `integration`:
 
 ```sh
 docker run -p 6379:6379 redis
 APP_CACHE_HOST=127.0.0.1 make test-integration
 ```
 
-See [Integration tests](./testing-integration.md) and the header of
-`cache_integration_test.go`.
+ดู [Integration tests](./testing-integration.md) และส่วนหัวของไฟล์
+`cache_integration_test.go`

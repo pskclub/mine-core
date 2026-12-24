@@ -1,13 +1,13 @@
 # Requester (HTTP client)
 
-`core.IRequester` — outbound HTTP, backed by [go-resty](https://github.com/go-resty/resty).
-`core.Requester(ctx)` returns that client bound to the caller's context
-(connection pool kept alive, one client per App).
+`core.IRequester` — HTTP ขาออก ข้างใต้คือ [go-resty](https://github.com/go-resty/resty)
+`core.Requester(ctx)` คืน client ตัวนั้นที่ผูกกับ context ของ caller แล้ว
+(connection pool เปิดค้างไว้ใช้ต่อ, หนึ่ง client ต่อ App)
 
-The API is deliberately thin: you build requests with the **full go-resty API**
-via `R()`, and run them with `Send`, which is the only thing the framework wraps —
-it binds the request context and converts **every** failure (transport error or
-non-2xx status) into a `core.IError`.
+API จงใจทำให้บาง: สร้าง request ด้วย **API ของ go-resty ได้เต็มชุด** ผ่าน `R()`
+แล้วยิงด้วย `Send` ซึ่งเป็นจุดเดียวที่ framework ครอบไว้ — มันผูก context ของ request
+และแปลงความล้มเหลว **ทุกแบบ** (transport error หรือ status ที่ไม่ใช่ 2xx)
+เป็น `core.IError`
 
 > หน้านี้ตอบว่า**ยิงยังไง** ส่วนโค้ดนั้นควรอยู่ที่ไหน — module ไหนเป็นเจ้าของ upstream,
 > module อื่นเรียกยังไง, เมื่อไหร่ควรมี `client/` — อยู่ที่
@@ -49,7 +49,9 @@ child span และ trace header ที่ส่งต่อไป service ป�
 > call site จึงไม่ต้องเช็ค nil แต่ตัวนั้น**ไม่มี instrumentation** เพราะไม่มี App
 > ให้ถามว่าตั้งค่าไว้ยังไงและไม่มี tracker ให้รายงาน
 
-## Basic usage
+<a id="basic-usage"></a>
+
+## การใช้งานพื้นฐาน
 
 ```go
 r := core.Requester(ctx)
@@ -62,13 +64,13 @@ if err != nil {
 _ = resp // *resty.Response (status, headers, raw body, trace info)
 ```
 
-`err` is a `core.IError`:
-- transport failure → code `NETWORK_ERROR`, status 500
+`err` เป็น `core.IError`:
+- ส่งไปไม่ถึงปลายทาง → code `NETWORK_ERROR`, status 500
 - the caller's context was cancelled → code `REQUEST_CANCELED`, status 499 (ต่ำกว่า 500
   จึงไม่ถูกรายงานเป็น incident ใน Sentry — client ที่ปิดแท็บไม่ใช่ความผิดของ upstream)
-- the caller's deadline ran out → code `UPSTREAM_TIMEOUT`, status 504
-- non-2xx status → the response status, reusing the remote `code`/`message` when
-  the JSON body provides them
+- หมด deadline ของ caller → code `UPSTREAM_TIMEOUT`, status 504
+- status ที่ไม่ใช่ 2xx → ใช้ status ของ response และใช้ `code`/`message` ของปลายทาง
+  ถ้ามีใน JSON body
 - success → `nil`
 
 ## `SetError` — อ่าน error body ของ upstream
@@ -133,10 +135,46 @@ func (s paymentService) Charge(input *ChargePayload) (*Charge, core.IError) {
 (retry ไหม, จะบอก user ว่าอะไร, จะ map เป็น error code ตัวไหนของเรา — ดู
 [Service Errors](./service-errors.md))
 
-## Full go-resty when building
+<a id="a-200-that-is-not-decoded"></a>
 
-`R()` returns a `*resty.Request` already bound to the context, so anything resty
-offers is available; `Send` just executes and wraps the error:
+## ได้ 200 แต่ `SetResult` ว่าง
+
+resty ดู `Content-Type` ของ response ก่อน decode ถ้า upstream ตอบ JSON แต่บอกว่าเป็น `text/plain` หรือไม่บอกเลย
+`Send` คืน `nil` (status 200 คือสำเร็จ) แต่ struct ที่ผูกไว้เป็น **zero value โดยไม่มี error**
+
+รู้อยู่แล้วว่าปลายทางเป็นแบบนี้ ให้บังคับชนิดต่อ request:
+
+```go
+var out UserDTO
+_, err := r.Send(
+    r.R().SetResult(&out).ForceContentType("application/json"),
+    http.MethodGet, url,
+)
+```
+
+`ExpectContentType` **ไม่ช่วย**เมื่อ upstream ส่ง header ผิดมา มันใช้เฉพาะตอนที่ไม่มี header เลย
+
+ปลายทางที่บางทีตอบหน้า HTML ของ proxy มาพร้อม 200 ให้ decode เองแล้วถือว่าอ่านไม่ออกคือปลายทางเสีย:
+
+```go
+resp, err := r.Send(r.R(), http.MethodGet, url)
+if err != nil {
+    return nil, ctx.NewError(err, err)
+}
+var out UserDTO
+if jErr := json.Unmarshal(resp.Body(), &out); jErr != nil {
+    return nil, ctx.NewError(jErr, emsgs.UpstreamUnavailable)     // 502 ของเราเอง
+}
+```
+
+ไม่ว่าทางไหน ให้เช็ก field ที่ต้องมีเสมอ (`out.ID == ""`) ก่อนเอาไปใช้ต่อ
+
+<a id="full-go-resty-when-building"></a>
+
+## สร้าง request ด้วย go-resty ได้เต็มชุด
+
+`R()` คืน `*resty.Request` ที่ผูก context ไว้แล้ว resty ทำอะไรได้ก็ใช้ได้หมด
+ส่วน `Send` แค่ยิงแล้วห่อ error ให้:
 
 ```go
 // headers, query, auth, typed result
@@ -190,9 +228,8 @@ func (s authService) clientCredentials() (*token, core.IError) {
 ```
 
 > **secret ที่อยู่ใน form ปลอดภัยกว่าที่อยู่ใน query string** — query string ติดไป
-> กับ URL ซึ่งลง access log ของทุก proxy ระหว่างทางและติดไปกับ breadcrumb ของ
-> Sentry ด้วย (framework scrub key ที่เข้าข่ายให้ แต่ก็ยังไม่ควรใส่ตั้งแต่แรก)
-> ส่วน body ไม่ถูก log
+> กับ URL ซึ่งลง access log ของทุก proxy ระหว่างทาง และ[โผล่ใน log ของเราเอง](#secret-in-the-query-string)
+> เมื่อต่อปลายทางไม่ติด ส่วน body ไม่ถูก log เว้นแต่เปิด `HTTP_LOG_BODY`
 
 ค่าซ้ำ key เดียวกันใช้ `SetFormDataFromValues(url.Values{...})`
 
@@ -255,9 +292,11 @@ r.R().SetFiles(map[string]string{"front": frontPath, "back": backPath})
 r.R().SetMultipartField("document", fh.Filename, fh.Header.Get("Content-Type"), src)
 ```
 
-⚠️ **`SetTimeout` ของ client เป็นเพดานของทั้ง request รวมเวลาส่ง body** — default
+::: warning
+**`SetTimeout` ของ client เป็นเพดานของทั้ง request รวมเวลาส่ง body** — default
 คือ 30 วินาที ไฟล์ใหญ่บนเน็ตช้าจึงถูกตัดกลางคัน และ context ที่ยาวกว่าก็ไม่ช่วย
 เพราะอันไหนหมดก่อนชนะ ถ้ามีงาน upload หนัก ให้แยก client ของมันเอง:
+:::
 
 ```go
 uploads := core.NewRequesterWithClient(resty.New().SetTimeout(10 * time.Minute))
@@ -279,10 +318,12 @@ defer resp.RawBody().Close()
 _, _ = io.Copy(c.Response(), resp.RawBody())
 ```
 
-⚠️ `SetDoNotParseResponse(true)` แปลว่า **body ไม่ถูกอ่าน** — `Send` จึงอ่าน
+::: warning
+`SetDoNotParseResponse(true)` แปลว่า **body ไม่ถูกอ่าน** — `Send` จึงอ่าน
 `{code, message}` จาก error body ไม่ได้ error ที่ได้ตอน upstream ตอบ 4xx/5xx จะ
 เป็น `HTTP_ERROR` + status เท่านั้น ถ้าต้องการ code ของ upstream ด้วย ให้เช็ค
 `resp.StatusCode()` แล้วอ่าน `resp.RawBody()` เอง
+:::
 
 ## Log ของ call ขาออก
 
@@ -307,8 +348,8 @@ _, _ = io.Copy(c.Response(), resp.RawBody())
 
 > ใน message ตัด scheme และ **query string** ทิ้ง เหลือ host+path — Sentry จึงจัดกลุ่ม
 > call ที่ยิงไป endpoint เดียวกันเข้าด้วยกัน แทนที่จะแตกเป็นพันกลุ่มตาม parameter
-> และไม่มีทางที่ secret ใน query จะไปโผล่บนหัวเรื่องที่แสดงทุกที่ (url เต็มที่ scrub
-> แล้วอยู่ใน field `url`)
+> และ secret ใน query ไม่ไปโผล่บนหัวเรื่องที่แสดงทุกที่ (url เต็มที่ scrub
+> แล้วอยู่ใน field `url` แต่ field `err` [ไม่ถูก scrub](#secret-in-the-query-string))
 
 เลือก level แบบเดียวกับ [SQL logger](./database-logging.md):
 
@@ -355,8 +396,24 @@ APP_HTTP_LOG_BODY=true
 - `SetDoNotParseResponse(true)` → ไม่มี `res_body` เพราะ body ยังไม่ถูกอ่าน (การอ่าน
   ตรงนี้จะกินสตรีมที่ caller กำลังจะใช้)
 
-URL ถูก scrub เสมอไม่ว่าจะเปิด body หรือไม่ — `?api_key=…` ใน log คือ credential
-ใน log store ซึ่งมีคนอ่านได้มากกว่า database
+<a id="secret-in-the-query-string"></a>
+
+### secret ต้องอยู่ใน header ไม่ใช่ query string
+
+field `url` ถูก scrub เสมอ (`?api_key=[redacted]`) แต่เมื่อ**ต่อไม่ติดหรือ timeout** field `err` ของบรรทัดเดียวกัน
+คือข้อความจาก `net/http` ซึ่งมี URL เต็มพร้อมค่าจริง และข้อความเดียวกันนี้อยู่ใน cause ของ `NETWORK_ERROR` ที่ `Send` คืน:
+
+```json
+{"level":"ERROR","url":"https://api.example.com/x?api_key=[redacted]",
+ "err":"Get \"https://api.example.com/x?api_key=s3cr3t\": dial tcp: connection refused"}
+```
+
+```go
+r.R().SetHeader("X-Api-Key", key)        // ✅ หรือ SetAuthToken(token)
+r.R().SetQueryParam("api_key", key)      // ❌ หลุดทันทีที่ปลายทางล่ม
+```
+
+ปลายทางที่รับแต่ query string ให้ใส่ค่านั้นใน `SentryOptions.ScrubValues` (กันได้เฉพาะ Sentry) และกรองที่ log pipeline
 
 ## Interface
 
@@ -400,9 +457,23 @@ err := core.Retry(ctx, core.RetryPolicy{Attempts: 5, Base: 200 * time.Millisecon
   อ่านค่าด้วย `core.RetryAfterOf(err)`
 - คืน error สุดท้ายตามที่ fn คืนมา — `IError` ยังเป็น `IError`
 
-## Client-level configuration (TLS, base URL, middleware)
+## Cookie
 
-Configure the shared resty client once at startup and wire it in:
+client กลาง **ไม่จำ cookie** ระหว่าง call — มันถูกใช้ร่วมกันทั้ง process ถ้ามันจำ session ที่
+upstream เปิดให้ผู้ใช้คนหนึ่งจะติดไปกับ call ของคนถัดไป (จนถึง v2.4 มันจำ)
+
+upstream ที่ login ด้วย cookie ให้ส่งเองต่อ request ด้วย `SetCookie` หรือมี client ของมันเอง:
+
+```go
+jar, _ := cookiejar.New(nil)
+partner := core.NewRequesterWithClient(resty.New().SetCookieJar(jar))
+```
+
+<a id="client-level-configuration-tls-base-url-middleware"></a>
+
+## ตั้งค่าระดับ client (TLS, base URL, middleware)
+
+ตั้งค่า resty client ที่ใช้ร่วมกันครั้งเดียวตอน startup แล้วเสียบเข้า App:
 
 ```go
 rc := resty.New().
@@ -414,9 +485,11 @@ rc := resty.New().
 app, _ := core.NewApp(env, core.WithRequester(core.NewRequesterWithClient(rc)))
 ```
 
-Then `core.Requester(ctx)` uses that client, still ctx-bound per call.
+จากนั้น `core.Requester(ctx)` จะใช้ client ตัวนี้ และยังผูก context ให้ทุก call เหมือนเดิม
 
-## Custom timeout
+<a id="custom-timeout"></a>
+
+## กำหนด timeout เอง
 
 จำกัดเวลาของ call เดียวโดยไม่แตะ timeout ของ client ที่ใช้ร่วมกัน — **แตกจาก
 context ของ request เสมอ**:
@@ -429,10 +502,12 @@ r := core.Requester(ctx)
 r.Send(r.R(), http.MethodGet, url)
 ```
 
-⚠️ **อย่าเริ่มจาก `context.Background()`** — มันไม่ได้พา App มาด้วย จึงได้ client
+::: warning
+**อย่าเริ่มจาก `context.Background()`** — มันไม่ได้พา App มาด้วย จึงได้ client
 กลางที่ไม่มี config และไม่มี instrumentation แทนที่จะได้ตัวที่ตั้งไว้ตอน startup
 และที่แย่กว่านั้นคือ call นั้นหลุดจาก cancellation ของ request ไปเลย —
 request ที่ client ทิ้งไปแล้วจะยังค้างสาย upstream ต่อจนครบ timeout
+:::
 
 การแตกจาก `c` ยังทำให้ deadline ตัวไหนสั้นกว่าชนะเสมอ: request ที่เหลือเวลา 2
 วินาทีจะไม่รอ call นี้ถึง 5 วินาที

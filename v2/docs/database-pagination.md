@@ -1,7 +1,7 @@
 # Pagination
 
-`Pagination` runs the query twice — a `COUNT` and a `LIMIT`/`OFFSET` page — and
-returns both in one typed result.
+`Pagination` ยิง query สองครั้ง คือ `COUNT` กับหน้าข้อมูลแบบ `LIMIT`/`OFFSET`
+แล้วคืนทั้งคู่มาในผลลัพธ์ก้อนเดียวที่มี type ชัดเจน
 
 ```go
 page, err := repository.New[User](ctx).
@@ -22,7 +22,7 @@ type Page[T any] struct {
 }
 ```
 
-`Page[T]` marshals straight to JSON, so a list endpoint is one line:
+`Page[T]` marshal เป็น JSON ได้ตรงๆ endpoint ที่คืน list จึงเขียนบรรทัดเดียวจบ:
 
 ```go
 func List(c core.IHTTPContext) error {
@@ -36,9 +36,11 @@ func List(c core.IHTTPContext) error {
 }
 ```
 
-## From the request
+<a id="from-the-request"></a>
 
-`c.GetPageOptions()` reads the query string:
+## รับค่าจาก request
+
+`c.GetPageOptions()` อ่านค่าจาก query string:
 
 ```
 GET /users?page=2&limit=20&q=ann&order_by=created_at desc
@@ -53,22 +55,21 @@ type PageOptions struct {
 }
 ```
 
-Limits are clamped, so no request can ask for the whole table:
+ค่าที่เกินช่วงจะถูกปรับให้อยู่ในช่วง จึงไม่มี request ไหนขอทั้งตารางได้:
 
 | | Default | Max |
 |---|---|---|
 | `limit` | 30 (`core.PageLimitDefault`) | 10000 (`core.PageLimitMax`) |
 | `page` | 1 | — |
 
-A `limit` of 50000 comes back as 10000; a `page` of 0 or -3 becomes 1.
+`limit` ที่ส่งมา 50000 จะเหลือ 10000 ส่วน `page` ที่เป็น 0 หรือ -3 จะกลายเป็น 1
 
-The ceiling is high on purpose. Some endpoints are data APIs whose callers pull a
-whole working set in one request rather than page through it, and clamping those
-to a small number returns a short page with no error and nothing in the logs —
-the caller just silently sees less than it asked for. `PageLimitMax` bounds the
-worst case; it is not a hint about how much a response should carry.
+เพดานสูงแบบนี้โดยตั้งใจ บาง endpoint เป็น data API ที่ผู้เรียกดึงข้อมูลทั้งชุดใน request เดียว ไม่ได้ไล่ทีละหน้า
+ถ้าบีบให้เหลือเลขน้อยๆ จะได้หน้าที่ข้อมูลไม่ครบ โดยไม่มี error และไม่มีอะไรใน log
+ผู้เรียกแค่เห็นข้อมูลน้อยกว่าที่ขอแบบเงียบๆ `PageLimitMax` มีไว้จำกัดกรณีที่แย่ที่สุด
+ไม่ได้บอกใบ้ว่า response หนึ่งควรมีข้อมูลเท่าไหร่
 
-An endpoint that wants a tighter ceiling than the framework's says so itself:
+endpoint ที่อยากได้เพดานต่ำกว่าของ framework ให้กำหนดเอง:
 
 ```go
 opts := c.GetPageOptions()
@@ -79,8 +80,8 @@ if opts.Limit > 200 {
 
 ## Ordering
 
-`order_by` is a comma-separated list, each entry a column with an optional
-direction. **The default direction is `desc`**, not `asc`:
+`order_by` เป็นรายการคั่นด้วย comma แต่ละตัวคือ column ตามด้วยทิศทาง ซึ่งจะใส่หรือไม่ใส่ก็ได้
+**ทิศทาง default คือ `desc`** ไม่ใช่ `asc`:
 
 ```
 ?order_by=created_at            → ORDER BY created_at desc
@@ -88,42 +89,42 @@ direction. **The default direction is `desc`**, not `asc`:
 ?order_by=status asc,created_at → ORDER BY status asc, created_at desc
 ```
 
-v1's bracket spelling is accepted too, and may be mixed with the one above — a
-client that already sends `asc(name)` keeps its ordering against v2:
+รูปแบบวงเล็บของ v1 ก็ยังรับ และใช้ปนกับแบบข้างบนได้
+client ที่ส่ง `asc(name)` อยู่แล้วจึงได้ลำดับเดิมเมื่อมาเรียก v2:
 
 ```
 ?order_by=asc(name)             → ORDER BY name asc
 ?order_by=desc(xxx),yyy asc     → ORDER BY xxx desc, yyy asc
 ```
 
-Any function name other than `asc` means `desc`, as in v1: `abc(name)` sorts
-`name` descending rather than failing.
+ชื่อฟังก์ชันอื่นที่ไม่ใช่ `asc` ถือเป็น `desc` ทั้งหมดเหมือนใน v1: `abc(name)` จะเรียง `name` จากมากไปน้อย
+แทนที่จะ error
 
-The request's ordering is **appended after** any `Order` already on the chain, so
-a chain `Order` takes precedence and the request only breaks its ties:
+ลำดับที่มากับ request จะถูก **ต่อท้าย** `Order` ที่มีอยู่บน chain แล้ว `Order` บน chain จึงมาก่อนเสมอ
+ส่วนของ request มีผลแค่ตัดสินแถวที่ค่าเท่ากัน:
 
 ```go
 // the caller cannot change this ordering — it is fixed by the endpoint
 repository.New[User](ctx).Order("created_at desc").Pagination(opts)
 
-// the caller controls it; the fallback is applied when order_by is absent
-repo := repository.New[User](ctx)
+// the caller controls it; the default applies only when order_by is absent
 opts := c.GetPageOptions()
-if len(opts.OrderBy) == 0 {
-    repo = repo.Order("created_at desc")
-}
-page, err := repo.Pagination(opts)
+page, err := repository.New[User](ctx).
+    Pagination(opts.DefaultOrder("created_at desc", "id desc"))
 ```
 
-Order by something unique, or at least tie-broken by something unique. Two rows
-with the same `created_at` have no defined order between pages, and a row can
-appear on both page 1 and page 2 — or on neither:
+`DefaultOrder` คืน `PageOptions` ตัวใหม่ ของเดิมไม่ถูกแก้ และเรียกบน `nil` ได้
+
+ให้เรียงด้วยค่าที่ไม่ซ้ำ หรืออย่างน้อยมีค่าที่ไม่ซ้ำเป็นตัวตัดสินเมื่อเท่ากัน แถวสองแถวที่ `created_at` เท่ากัน
+ไม่มีลำดับที่แน่นอนระหว่างหน้า แถวเดียวกันอาจโผล่ทั้งในหน้า 1 และหน้า 2 หรือไม่โผล่ในหน้าไหนเลย:
 
 ```go
-Order("created_at desc, id desc")
+opts.DefaultOrder("created_at desc", "id desc")
 ```
 
-### Allowlisting what can be sorted
+<a id="allowlisting-what-can-be-sorted"></a>
+
+### จำกัดว่าเรียงตามอะไรได้บ้าง
 
 `order_by` กลายเป็น SQL `ORDER BY` จริงๆ — GORM ส่ง string นี้ให้ driver ตรงๆ
 framework จึงกันไว้สองชั้น
@@ -164,28 +165,30 @@ opts.OrderBy = core.ParseOrderBy(rewritten, []string{"created_at", "name"})
 
 ## Searching
 
-`Q` is carried on `PageOptions` and echoed back in the result, but nothing
-applies it for you — what "search" means is the endpoint's decision:
+`Q` ติดมากับ `PageOptions` และถูกส่งกลับไปในผลลัพธ์ด้วย แต่ไม่มีอะไรเอาไปใช้ค้นให้
+เพราะ "ค้นหา" หมายถึงอะไรเป็นเรื่องที่ endpoint ตัดสินใจเอง:
 
 ```go
 opts := c.GetPageOptions()
 
 repo := repository.New[User](c).Where("tenant_id = ?", tenantID)
 if opts.Q != "" {
-    like := "%" + opts.Q + "%"
-    repo = repo.Where("name ILIKE ? OR email ILIKE ?", like, like)
+    repo = repo.Scopes(scopes.Search(opts.Q, "name", "email"))
 }
 page, err := repo.Pagination(opts)
 ```
 
-`ILIKE '%…%'` cannot use a plain B-tree index. It is fine over a few thousand
-rows and the wrong tool over a few million — a trigram index (`pg_trgm`) or a
-full-text column is the next step, not a bigger `LIMIT`.
+`scopes.Search` อยู่ใน [Recipes](./repository-recipes.md#reusable-scopes-worth-having) มัน escape `%` กับ `_`
+ให้ และใช้ได้ทั้ง postgres และ sqlite ที่เทสรันอยู่ (ถ้าเขียนเองด้วย `ILIKE` เทสบน sqlite จะพัง)
 
-## Paginating something that is not a model
+`LIKE '%…%'` ใช้ B-tree index ธรรมดาไม่ได้ กับข้อมูลไม่กี่พันแถวถือว่าพอไหว แต่กับไม่กี่ล้านแถวคือเลือกเครื่องมือผิด
+ขั้นถัดไปคือ trigram index (`pg_trgm`) หรือ column แบบ full-text ไม่ใช่เพิ่ม `LIMIT`
 
-`core.Paginate` works on any `*gorm.DB`, so a projection or a joined query pages
-the same way:
+<a id="paginating-something-that-is-not-a-model"></a>
+
+## แบ่งหน้าข้อมูลที่ไม่ใช่ model
+
+`core.Paginate` ใช้กับ `*gorm.DB` ตัวไหนก็ได้ projection หรือ query ที่ join มาจึงแบ่งหน้าได้แบบเดียวกัน:
 
 ```go
 type row struct {
@@ -203,10 +206,9 @@ q := ctx.DB().Table("users").
 page, err := core.Paginate(q, &rows, c.GetPageOptions())
 ```
 
-When the list does not come from a `*gorm.DB` at all — a search index, a
-third-party API, several sources stitched together — build the page with
-`core.NewPage`. It takes the options it was paged with, so the response reports
-the same clamped `limit` and `page` the query should have used:
+ถ้า list ไม่ได้มาจาก `*gorm.DB` เลย เช่น มาจาก search index, API ภายนอก หรือหลายแหล่งที่เอามาต่อกัน
+ให้สร้างหน้าเองด้วย `core.NewPage` โดยส่ง options ตัวที่ใช้แบ่งหน้าเข้าไปด้วย
+response จึงรายงาน `limit` และ `page` ที่ปรับให้อยู่ในช่วงแล้ว ตรงกับค่าที่ query ควรใช้:
 
 ```go
 hits, total, err := search.Query(opts.Q, opts.Page, opts.Limit)
@@ -216,12 +218,14 @@ if err != nil {
 return c.JSON(http.StatusOK, core.NewPage(hits, total, opts))
 ```
 
-`total` is the size of the whole result; `Count` is filled in from the items.
+`total` คือจำนวนของผลลัพธ์ทั้งหมด ส่วน `Count` นับจาก items ให้เอง
 
-## Returning a response type instead of the model
+<a id="returning-a-response-type-instead-of-the-model"></a>
 
-`core.MapPage` converts `Page[T]` to `Page[R]` and keeps the pagination metadata,
-so the client never sees the model that was queried:
+## คืน response type แทน model
+
+`core.MapPage` แปลง `Page[T]` เป็น `Page[R]` โดยเก็บ metadata ของการแบ่งหน้าไว้ครบ
+client จึงไม่เคยเห็น model ที่ query มา:
 
 ```go
 page, err := repository.New[User](c).Pagination(c.GetPageOptions())
@@ -233,14 +237,15 @@ return c.JSON(http.StatusOK, core.MapPage(page, func(u User) UserResponse {
 }))
 ```
 
-v1 called this `repository.MapPaginatedItems`; in v2 it lives in `core` next to
-the `Page` type it maps, and works on a Mongo page just as well as a SQL one.
+v1 เรียกตัวนี้ว่า `repository.MapPaginatedItems` ใน v2 ย้ายมาอยู่ใน `core` ข้างๆ type `Page` ที่มันแปลง
+และใช้กับ page จาก Mongo ได้ดีเท่ากับ page จาก SQL
 
-## The cost of `OFFSET`
+<a id="the-cost-of-offset"></a>
 
-`OFFSET 100000` makes the database walk a hundred thousand rows and throw them
-away, and the `COUNT` scans the whole matching set. For an admin table that is
-fine. For an endpoint under load, or a deep-paged export, use a keyset instead:
+## ราคาของ `OFFSET`
+
+`OFFSET 100000` ทำให้ database ต้องไล่อ่านแสนแถวแล้วทิ้งทั้งหมด ส่วน `COUNT` ต้อง scan ทุกแถวที่ตรงเงื่อนไข
+กับตารางในหน้า admin ถือว่ารับได้ แต่ endpoint ที่โหลดหนัก หรือ export ที่ไล่ไปหน้าลึกๆ ให้ใช้ keyset แทน:
 
 ```go
 // "give me the 20 after this one"
@@ -251,17 +256,16 @@ list, err := repository.New[User](ctx).
     FindAll()
 ```
 
-Keyset paging is O(limit) at any depth and stable while rows are inserted. It
-gives up random access to page *N* — which most callers were not using.
+การแบ่งหน้าแบบ keyset ใช้เวลา O(limit) ไม่ว่าจะลึกแค่ไหน และลำดับนิ่งแม้มีแถวใหม่ insert เข้ามา
+สิ่งที่เสียไปคือกระโดดไปหน้าที่ *N* ตรงๆ ไม่ได้ ซึ่งผู้เรียกส่วนใหญ่ก็ไม่ได้ใช้อยู่แล้ว
 
 ## MongoDB
 
-The Mongo side returns the same `core.Page[T]`, so a handler does not change
-shape when the collection moves:
+ฝั่ง Mongo คืน `core.Page[T]` ตัวเดียวกัน ย้าย collection ไปแล้วรูปร่างของ handler จึงไม่เปลี่ยน:
 
 ```go
 page, err := mongorepo.New[User](ctx).Eq("status", "active").
     Pagination(c.GetPageOptions())
 ```
 
-See [Mongo repository → paging](./mongo-repository-queries.md#counting-plucking-paging-streaming).
+ดู [Mongo repository → การแบ่งหน้า](./mongo-repository-queries.md#counting-plucking-paging-streaming)

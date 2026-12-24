@@ -27,9 +27,8 @@ unique index บน `order_id` บวก `ON CONFLICT DO NOTHING` ทำให�
 กลายเป็น no-op ในหนึ่ง statement ที่ไม่มี race:
 
 ```go
-err := repository.New[Shipment](ctx).DB().
-    Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "order_id"}}, DoNothing: true}).
-    Create(&Shipment{OrderID: order.ID}).Error
+created, err := repository.New[Shipment](ctx).
+    CreateIfNotExists(&Shipment{OrderID: order.ID}, "order_id") // created = false คือเคยทำไปแล้ว
 ```
 
 **2 · upsert หรือเขียนแบบมีเงื่อนไข** — เมื่อการทำซ้ำควรได้ผลลัพธ์เดิม ไม่ใช่ error
@@ -66,7 +65,9 @@ best-effort เสมอ — สิ่งที่ห้ามทำซ้ำจ
 publisher สุ่มใหม่ทุกครั้งที่ retry — ไม่งั้นสองใบที่เป็นงานเดียวกันจะมีคนละ id และ dedupe
 ไม่เจอกัน
 
-## Retry ที่ไม่ทำ consumer ระเบิด {#retry-backoff}
+<a id="retry-backoff"></a>
+
+## Retry ที่ไม่ทำ consumer ระเบิด
 
 `core.Requeue` = "ส่งกลับมาใหม่เดี๋ยวนี้" ไม่มีตัวนับ ไม่มี backoff ดีสำหรับสะดุดสั้นๆ
 ไม่ดีสำหรับ API ปลายทางที่ล่มไปสิบนาที
@@ -172,9 +173,11 @@ func withAttempt(h map[string]any, n int) map[string]any {
 - **ตัวนับที่เชื่อถือได้** — เก็บใน header ของเราเอง ไม่ต้องพึ่ง `x-death` ที่อ่านยาก
 - **DLQ ที่มีความหมาย** — สิ่งที่ตกไปที่นั่นคือสิ่งที่ retry จนหมดแล้วจริงๆ
 
-⚠️ **หนึ่ง delay ต่อหนึ่งคิว** อย่าใช้ `PublishOptions.Expiration` ค่าต่างกันในคิวเดียว:
+::: warning
+**หนึ่ง delay ต่อหนึ่งคิว** อย่าใช้ `PublishOptions.Expiration` ค่าต่างกันในคิวเดียว:
 RabbitMQ ลบ message ที่หมดอายุตอนที่มันขึ้นถึงหัวคิวเท่านั้น ใบที่ TTL สั้นกว่าแต่อยู่หลัง
 ใบที่ TTL ยาว จะติดอยู่จนใบหน้าหมดอายุ (head-of-line blocking)
+:::
 
 ## Dead-letter queue ที่ใช้งานได้จริง
 
@@ -221,8 +224,10 @@ if env.Bool("DLQ_REPLAY") {
 }
 ```
 
-⚠️ replay ทั้งคิวโดยไม่แก้ต้นเหตุก่อน = message กลับมาลง DLQ อีกรอบพร้อมภาระอีกชุด
+::: warning
+replay ทั้งคิวโดยไม่แก้ต้นเหตุก่อน = message กลับมาลง DLQ อีกรอบพร้อมภาระอีกชุด
 อ่านหนึ่งใบ ดูให้เข้าใจ แล้วค่อย replay
+:::
 
 ## Transactional outbox
 

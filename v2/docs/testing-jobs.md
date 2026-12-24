@@ -57,17 +57,25 @@ func (p *ReportParams) Valid(ctx core.IContext) core.IError {
 
 ```go
 called := false
-j.Register("report", func(c core.ICronjobContext) error {
-    called = true
-    return nil
-})
+err := core.RegisterJob(j.Runner().Registry(), core.JobDef{Name: "report"},
+    func(c core.ICronjobContext, p *ReportParams) error {
+        called = true
+        return nil
+    })
+require.Nil(t, err)
 
 run := j.Run("report", map[string]any{"date": "not-a-date"})
 
 assert.Equal(t, core.RunFailed, run.Status)
 assert.False(t, called, "handler ต้องไม่ถูกเรียกเมื่อ params ไม่ผ่าน")
-assert.Contains(t, run.Error.Fields, "date")
+assert.Equal(t, "INVALID_PARAMS", run.Error.Code)
+assert.JSONEq(t,
+    `{"date":{"code":"INVALID_DATE","message":"The date field must be a valid date"}}`,
+    string(run.Error.Fields))       // Fields เป็น json.RawMessage
 ```
+
+ต้องลงทะเบียนด้วย `core.RegisterJob` เพราะมันรู้จัก type ของ parameter `j.Register` ไม่รู้ จึงเรียก handler
+เลยเสมอ และ validation จะเกิดก็ต่อเมื่อ handler เรียก `c.Params(&p)` เอง
 
 ## retry, timeout, concurrency
 
@@ -77,8 +85,9 @@ assert.Contains(t, run.Error.Fields, "date")
 ```go
 attempts := 0
 j.RegisterDef(core.JobDef{
-    Name:       "flaky",
-    MaxRetries: 2,
+    Name:        "flaky",
+    MaxAttempts: 3,                                        // รวมครั้งแรก
+    Backoff:     func(int) time.Duration { return 0 },     // ไม่งั้นรอ 1s แล้ว 2s
 }, func(c core.ICronjobContext) error {
     attempts++
     if c.Attempt() < 3 {

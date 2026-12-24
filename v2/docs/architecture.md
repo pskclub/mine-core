@@ -40,9 +40,11 @@
 | สร้างโดย | `core.NewApp(env, opts...)` ตอน boot | delivery layer สร้างให้ (หรือ `app.NewContext(ctx, mode)`) |
 | ปิดโดย | `app.Shutdown(ctx)` ครั้งเดียวตอนจบ | ไม่ต้องปิด — มันไม่ได้เป็นเจ้าของอะไร |
 
-> ⚠️ ใน v1 `IContext.Close()` ปิด pool ที่ใช้ร่วมกันทุก request — สอง concept นี้ถูก
-> ยุบเป็นก้อนเดียว ผลคือ connection ถูกปิดผิดจังหวะโดยที่ไม่มีใครตั้งใจ v2 แยกมันออก
-> ก่อนอย่างอื่นทั้งหมด และรายละเอียดอยู่ที่ [Context & App](./context.md)
+::: warning
+ใน v1 `IContext.Close()` ปิด pool ที่ใช้ร่วมกันทุก request — สอง concept นี้ถูก
+ยุบเป็นก้อนเดียว ผลคือ connection ถูกปิดผิดจังหวะโดยที่ไม่มีใครตั้งใจ v2 แยกมันออก
+ก่อนอย่างอื่นทั้งหมด และรายละเอียดอยู่ที่ [Context & App](./context.md)
+:::
 
 `App` ประกอบด้วย functional option — capability ที่ไม่ได้ใส่ ไม่ใช่ `nil` แต่เป็น
 **implementation ที่ปิดอยู่**:
@@ -218,18 +220,21 @@ X-Request-ID ──▶ context ──┬──▶ ctx.Log()          request_id=
 ```
 signal (SIGTERM)
   │
-  1. BeforeStop hooks            ← ถอนตัวออกจาก service registry ฯลฯ
-  2. หยุดผลิตงานใหม่              ← scheduler หยุด tick ก่อนใคร
-  3. drain งานที่ทำอยู่           ← job runner → services → HTTP server (ตาม DrainTimeout)
-  4. app.Shutdown()              ← ★ ที่นี่เท่านั้นที่ pool ถูกปิด
+  1. HTTP drain                  ← ปฏิเสธ connection ใหม่ รอ request ที่ค้าง (DrainTimeout)
+  2. BeforeStop hooks            ← pool ยังเปิดอยู่ แต่ไม่มี request แล้ว
+  3. หยุดผลิตงานใหม่              ← scheduler หยุด tick, consumer หยุดรับ message
+  4. drain งานที่ทำอยู่           ← job runner → services → modules (นับ DrainTimeout ใหม่)
+  5. app.Shutdown()              ← ★ ที่นี่เท่านั้นที่ pool ถูกปิด (CloseTimeout)
        ├─ หยุด subscriber / MQ consumer ก่อน  (ไม่งั้น handler จะวิ่งเข้าหา database ที่ปิดไปแล้ว)
        ├─ cache → mongo → mq → mailer → llm → sql
        └─ Sentry ปิดท้าย         ← event ที่เกิดระหว่าง shutdown ยังส่งออกทัน
-  5. AfterStop hooks
+  6. AfterStop hooks
 ```
 
-⚠️ `DrainTimeout` ต้อง **ต่ำกว่า** `terminationGracePeriodSeconds` ของ orchestrator ไม่งั้น
+::: warning
+`DrainTimeout × 2 + CloseTimeout` ต้อง **ต่ำกว่า** `terminationGracePeriodSeconds` ของ orchestrator ไม่งั้น
 process ถูกฆ่ากลางคัน และลำดับทั้งหมดนี้ก็ไม่เคยได้เกิด → [Deployment](./deployment.md)
+:::
 
 ## จุดที่ออกแบบไว้ให้ทดสอบ
 

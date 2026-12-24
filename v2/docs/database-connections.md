@@ -1,8 +1,7 @@
 # Connections & configuration
 
-A connection is opened once, at startup, and registered on the `App`. Nothing
-opens one per request — that was v1's bug, and it is why `IContext.Close()` no
-longer exists.
+connection เปิดครั้งเดียวตอน startup แล้วลงทะเบียนไว้บน `App` ไม่มีการเปิดใหม่ในแต่ละ request
+การเปิดต่อ request คือบั๊กของ v1 และเป็นเหตุผลที่ `IContext.Close()` ไม่มีแล้ว
 
 ```go
 func main() {
@@ -25,13 +24,13 @@ func main() {
 }
 ```
 
-`NewDatabase` connects eagerly, so a wrong password is an error at boot rather
-than a 500 on the first request that happens to need the database.
+`NewDatabase` ต่อ database ทันทีที่เรียก รหัสผ่านผิดจึงเป็น error ตั้งแต่ตอน boot
+แทนที่จะเป็น 500 ใน request แรกที่บังเอิญต้องใช้ database
 
 ## Drivers
 
-**postgres**, **mysql**, **sqlserver** and **oracle**. The driver comes from
-`DB_DRIVER`, or is inferred from the scheme of a connection string:
+รองรับ **postgres**, **mysql**, **sqlserver** และ **oracle** โดยเลือก driver จาก `DB_DRIVER`
+หรือเดาจาก scheme ของ connection string:
 
 | Scheme | Driver | `DB_DRIVER` |
 |---|---|---|
@@ -66,9 +65,11 @@ DB_USER=app DB_PASSWORD=secret
 Oracle ตั้งชื่อ **service** หรือ **SID** ไม่ใช่ database: `DB_NAME` คือ service name,
 `DB_SID` คือ SID
 
-## Configuring the DSN
+<a id="configuring-the-dsn"></a>
 
-Two ways, and the first one wins outright:
+## ตั้งค่า DSN
+
+มีสองแบบ ถ้าใส่แบบแรก แบบแรกชนะทั้งหมด:
 
 ```sh
 # 1. one URI — every other DB_* field is ignored
@@ -84,24 +85,24 @@ DB_PASSWORD=secret
 DB_SSLMODE=disable        # postgres only
 ```
 
-Use the URI when the DSN needs an option the discrete fields do not cover — a
-connection timeout, a search path, a client certificate. Use the fields when the
-deployment already builds the parts separately (a Kubernetes secret per value,
-say), because assembling them into a URI only adds a place to get quoting wrong.
+ใช้ URI เมื่อ DSN ต้องมี option ที่ field แยกไม่รองรับ เช่น connection timeout, search path หรือ client certificate
+ใช้ field แยกเมื่อฝั่ง deploy เตรียมค่าแยกกันอยู่แล้ว (เช่น Kubernetes secret หนึ่งตัวต่อหนึ่งค่า)
+เพราะการเอามาประกอบเป็น URI มีแต่เพิ่มจุดที่จะ quote ผิด
 
-> A `mysql://…` URI is converted to the Go DSN the mysql driver expects
-> (`user:pass@tcp(host:port)/db`), with `parseTime=True`, `charset=utf8mb4` and
-> `loc=UTC` filled in when they are not already there. `parseTime` matters: a
-> `time.Time` column scans as `[]byte` without it.
+> URI แบบ `mysql://…` จะถูกแปลงเป็น Go DSN ตามที่ driver ของ mysql ต้องการ
+> (`user:pass@tcp(host:port)/db`) และเติม `parseTime=True`, `charset=utf8mb4` กับ
+> `loc=UTC` ให้ถ้ายังไม่มี `parseTime` สำคัญ เพราะถ้าไม่มี column ที่เป็น
+> `time.Time` จะ scan ออกมาเป็น `[]byte`
 
-Every key, with defaults, is in [Configuration → Database](./env.md#database-sql).
+key ทั้งหมดพร้อมค่า default อยู่ใน [Configuration → Database](./env.md#database-sql)
 
-## The pool
+<a id="the-pool"></a>
 
-Pool sizes are **not** environment keys — they are options on `NewDatabase`,
-because the right numbers depend on what the process is (an API serving 200
-concurrent requests and a cron worker running one query at a time do not want the
-same pool) rather than on which environment it runs in:
+## Connection pool
+
+ขนาด pool **ไม่ใช่** environment key แต่เป็น option ของ `NewDatabase` เพราะตัวเลขที่เหมาะขึ้นกับว่า process นั้นทำอะไร
+(API ที่รับ 200 request พร้อมกัน กับ cron worker ที่รันทีละ query ไม่ควรใช้ pool ขนาดเดียวกัน)
+ไม่ได้ขึ้นกับว่ารันอยู่บน environment ไหน:
 
 ```go
 db, err := core.NewDatabase(env,
@@ -111,20 +112,18 @@ db, err := core.NewDatabase(env,
 )
 ```
 
-| Option | What it bounds | Getting it wrong |
+| Option | จำกัดอะไร | ถ้าตั้งผิด |
 |---|---|---|
-| `WithMaxOpenConns` | connections this process may hold at once | too high and *N* replicas exhaust the server's `max_connections`; too low and requests queue behind each other |
-| `WithMaxIdleConns` | connections kept open while idle | too low and a bursty service reconnects constantly |
-| `WithConnMaxLifetime` | how long one connection is reused | too long and a connection outlives a failover or a proxy's idle timeout, failing the query that finds out |
+| `WithMaxOpenConns` | จำนวน connection ที่ process นี้ถือพร้อมกันได้ | สูงไป: *N* replica รวมกันใช้ `max_connections` ของ server จนหมด / ต่ำไป: request ต่อคิวรอกันเอง |
+| `WithMaxIdleConns` | จำนวน connection ที่เปิดค้างไว้ตอนว่าง | ต่ำไป: service ที่โหลดมาเป็นช่วงๆ ต้องต่อใหม่ตลอด |
+| `WithConnMaxLifetime` | ใช้ connection หนึ่งซ้ำได้นานแค่ไหน | นานไป: connection อยู่เลย failover หรือ idle timeout ของ proxy แล้ว query ที่ไปเจอเป็นตัวแรกก็พัง |
 
-The arithmetic worth doing once: `MaxOpenConns × replicas` must stay comfortably
-under the server's connection limit, with room left for migrations, other
-services and a human with `psql`.
+เลขที่ควรคิดไว้สักครั้ง: `MaxOpenConns × replicas` ต้องต่ำกว่าเพดาน connection ของ server แบบเหลือๆ
+เผื่อที่ให้ migration, service อื่น และคนที่เปิด `psql` เข้าไปด้วย
 
 ## Named connections
 
-Register as many as the service needs. `"default"` is what `ctx.DB()` returns;
-everything else is `ctx.DBS(name)`:
+ลงทะเบียนได้เท่าที่ service ต้องใช้ `"default"` คือตัวที่ `ctx.DB()` คืนมา ที่เหลือเรียกผ่าน `ctx.DBS(name)`:
 
 ```go
 primary, _ := core.NewDatabase(env)   // from DB_*
@@ -140,8 +139,8 @@ app, _ := core.NewApp(env,
 )
 ```
 
-`env.String` reads any key that is not part of `ENVConfig`, so a second DSN needs
-no change to the framework — see [Configuration](./env.md).
+`env.String` อ่าน key ไหนก็ได้ที่ไม่ได้อยู่ใน `ENVConfig` การมี DSN ที่สองจึงไม่ต้องแก้ framework
+ดู [Configuration](./env.md)
 
 ```go
 ctx.DB()                 // primary
@@ -149,13 +148,21 @@ ctx.DBS("readonly")      // the replica
 repository.NewWithDB[User](ctx, ctx.DBS("readonly")).FindAll()
 ```
 
-Reads sent to a replica are reads that arrive **behind** the primary. That is
-fine for a report and wrong for "create it, then read it back" — route by whether
-the caller can tolerate staleness, not by whether the statement is a `SELECT`.
+ข้อมูลที่อ่านจาก replica จะ **ตามหลัง** primary อยู่ ใช้กับรายงานได้ แต่ผิดสำหรับงานแบบ "สร้างแล้วอ่านกลับทันที"
+ให้เลือกปลายทางจากว่าผู้เรียกรับข้อมูลเก่าได้ไหม ไม่ใช่จากว่า statement นั้นเป็น `SELECT` หรือเปล่า
 
-`ctx.DBS` on a name that was never registered returns `nil`, which panics at the
-first use. It is a wiring mistake, and the fastest way to find one is for it to
-be loud.
+::: warning
+**ชื่อที่ไม่เคยลงทะเบียนไม่ได้พังให้เห็นเสมอไป** `ctx.DBS("readnoly")` คืน `nil` ใช้ GORM ตรงๆ จะ panic
+แต่ `repository.NewWithDB[User](ctx, nil)` **ใช้ connection `default` แทนเงียบๆ** รายงานที่ตั้งใจให้อ่านจาก replica
+จึงไปรันบน primary โดยไม่มี error ให้เช็กเองก่อน:
+
+```go
+replica := ctx.DBS("readonly")
+if replica == nil {
+    return core.New(500, "INVALID_CONFIG", `no "readonly" connection registered`)
+}
+```
+:::
 
 ## Health checks
 
@@ -166,43 +173,46 @@ if err == nil {
 }
 ```
 
-Use it in a readiness probe, not a liveness probe: a database that is briefly
-unreachable should stop traffic being routed to the pod, not restart it.
+ใช้ใน readiness probe ไม่ใช่ liveness probe: ถ้า database ติดต่อไม่ได้ชั่วครู่
+สิ่งที่ควรเกิดคือหยุดส่ง traffic เข้า pod ไม่ใช่ restart pod
 
 ## Shutdown
 
-`app.Shutdown(ctx)` closes the pools it was given, after the HTTP server has
-stopped accepting and in-flight work has drained. Handing a `*gorm.DB` to
-`core.WithSQL` transfers that responsibility — do not also close it yourself.
+`app.Shutdown(ctx)` ปิด pool ที่ได้รับมา หลังจาก HTTP server หยุดรับ request และงานที่ค้างอยู่ทำเสร็จหมดแล้ว
+การส่ง `*gorm.DB` ให้ `core.WithSQL` คือการยกหน้าที่ปิดให้ App ไปด้วย อย่าปิดเองซ้ำ
 
 ```go
 defer app.Shutdown(context.Background())
 ```
 
-## Using a connection the framework did not open
+<a id="using-a-connection-the-framework-did-not-open"></a>
 
-`core.WithSQL` takes any `*gorm.DB`, so a service with its own dialector,
-plugins or an existing `*sql.DB` wires that one instead:
+## ใช้ connection ที่ framework ไม่ได้เปิดให้
+
+`core.WithSQL` รับ `*gorm.DB` ตัวไหนก็ได้ service ที่มี dialector หรือ plugin ของตัวเอง
+หรือมี `*sql.DB` อยู่แล้ว ก็ใส่ตัวนั้นแทนได้เลย:
 
 ```go
 gdb, _ := gorm.Open(postgres.New(postgres.Config{Conn: existingSQLDB}), &gorm.Config{})
 app, _ := core.NewApp(env, core.WithSQL("default", gdb))
 ```
 
-The framework's SQL logger and the UTC `NowFunc` are set up by `NewDatabase` — a
-hand-built connection has whatever you configured on it and nothing more.
+SQL logger ของ framework และ `NowFunc` แบบ UTC ถูกตั้งไว้ใน `NewDatabase`
+connection ที่สร้างเองจึงมีแค่สิ่งที่ตั้งให้มันเอง ไม่มีอะไรมากกว่านั้น
 
-## Tracing queries
+<a id="tracing-queries"></a>
 
-Query spans and `db.*` breadcrumbs in Sentry are on for every connection handed
-to `NewApp` when Sentry is configured. Call `InstrumentGorm` yourself only to
-choose the options — on any connection, before or after `NewApp`:
+## ดู trace ของ query
+
+เมื่อตั้งค่า Sentry ไว้ ทุก connection ที่ส่งให้ `NewApp` จะมี span ของ query และ breadcrumb `db.*` ใน Sentry
+ให้อยู่แล้ว เรียก `InstrumentGorm` เองเฉพาะตอนที่ต้องการเลือก option ทำได้กับทุก connection
+จะก่อนหรือหลัง `NewApp` ก็ได้:
 
 ```go
 _ = core.InstrumentGorm(db, core.SentryGormOptions{ExcludeSQL: true})
 app, _ := core.NewApp(env, core.WithSQL("default", db))
 ```
 
-`core.WithoutSQLBreadcrumbs()` turns it off for the whole App.
+`core.WithoutSQLBreadcrumbs()` ปิดทั้งหมดนี้ทั้ง App
 
-See [Sentry](./sentry.md) for what it records and how to tune it.
+Sentry เก็บอะไรบ้างและปรับอย่างไร ดู [Sentry](./sentry.md)

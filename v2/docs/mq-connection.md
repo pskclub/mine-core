@@ -72,9 +72,11 @@ e.GET("/readyz", func(c core.IHTTPContext) error {
 })
 ```
 
-⚠️ **อย่าใส่ `Ping()` ไว้ใน liveness probe** — broker ล่มชั่วคราวไม่ใช่เหตุผลให้
+::: warning
+**อย่าใส่ `Ping()` ไว้ใน liveness probe** — broker ล่มชั่วคราวไม่ใช่เหตุผลให้
 Kubernetes ฆ่า pod ที่ยังเสิร์ฟ request อื่นได้อยู่ readiness (ถอนออกจาก load balancer)
 คือความหมายที่ถูก ดู [Health](./health.md)
+:::
 
 ## Broker restart
 

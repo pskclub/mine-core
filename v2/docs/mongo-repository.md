@@ -1,9 +1,8 @@
 # Mongo repository
 
-`mongorepo.Repo[D]` — the generic, Mongo-backed repository. Same shape as the SQL
-[repository](./repository.md): the context is bound once at `New`, query methods
-take no `ctx`, and the fluent chain is copy-on-write so a base query can be
-branched safely.
+`mongorepo.Repo[D]` คือ repository แบบ generic ที่ทำงานบน Mongo หน้าตาเดียวกับ
+[repository](./repository.md) ฝั่ง SQL: ผูก context ครั้งเดียวตอน `New`, method ที่ใช้ query
+ไม่ต้องรับ `ctx` และ chain เป็นแบบ copy-on-write แตก query ตั้งต้นออกเป็นหลายทางได้อย่างปลอดภัย
 
 ```go
 import "github.com/pskclub/mine-core/v2/mongorepo"
@@ -12,16 +11,16 @@ users := mongorepo.New[User](ctx)
 user, err := users.Eq("email", email).FindOne()
 ```
 
-It is a layer over [`core.IMongoDB`](./mongo.md), not a replacement. Everything it
-does can still be done by hand, and anything it does not wrap is reachable
-through `Collection()`.
+มันเป็นชั้นที่วางอยู่บน [`core.IMongoDB`](./mongo.md) ไม่ได้มาแทน ทุกอย่างที่มันทำยังเขียนเองได้
+และอะไรที่มันไม่ได้ครอบไว้ก็เข้าถึงได้ผ่าน `Collection()`
 
-Four pages cover it: this one is construction and the rules, then
-[querying](./mongo-repository-queries.md),
-[writing](./mongo-repository-writes.md) and
-[pipelines](./mongo-repository-aggregation.md).
+เนื้อหาแบ่งเป็นสี่หน้า หน้านี้คือการสร้าง repository กับกติกาของมัน ต่อด้วย
+[querying](./mongo-repository-queries.md), [writing](./mongo-repository-writes.md) และ
+[pipelines](./mongo-repository-aggregation.md)
 
-## The document
+<a id="the-document"></a>
+
+## หน้าตาของ document
 
 ```go
 type User struct {
@@ -56,17 +55,17 @@ type User struct {
 ```
 :::
 
-`CollectionName` on the **value** (not the pointer) is what satisfies
-`core.IDocument`, so `New[User]` works rather than `New[*User]`. The `_id` tag
-with `omitempty` is what lets Mongo generate the id and the repository write it
-back.
+`CollectionName` ที่ประกาศบน **value** (ไม่ใช่ pointer) คือสิ่งที่ทำให้ type นี้ตรงตาม
+`core.IDocument` จึงเขียน `New[User]` ได้ ไม่ใช่ `New[*User]` ส่วน tag `_id` ที่มี `omitempty`
+คือสิ่งที่ปล่อยให้ Mongo สร้าง id เอง แล้ว repository เขียน id นั้นกลับเข้า struct ให้
 
-Two tag sets, two audiences: `bson` is how the document is stored, `json` is what
-the API returns. Keeping them separate is what lets a field be renamed on the
-wire without a migration — and what stops `_id` from leaking into a response as
-`_id`.
+tag สองชุด สำหรับคนอ่านสองกลุ่ม: `bson` คือรูปที่ document ถูกเก็บ `json` คือรูปที่ API ตอบ
+พอแยกกันแล้ว จะเปลี่ยนชื่อ field ที่ส่งออกไปก็ไม่ต้องทำ migration และ `_id` ก็ไม่หลุดออกไปใน
+response ในชื่อ `_id`
 
-## Creating one
+<a id="creating-one"></a>
+
+## การสร้าง repository
 
 ```go
 users := mongorepo.New[User](ctx)                    // ctx = core.IContext
@@ -74,14 +73,14 @@ users := mongorepo.NewIn[User](ctx.DBSMongo("audit"))  // a named connection
 users := mongorepo.NewIn[User](tx)                   // inside a transaction
 ```
 
-`New` takes the connection from `ctx.DBMongo()` and the deadline from `ctx`.
-`NewIn` binds a specific `core.IMongoDB` — which is how a transaction handle, or
-a second cluster, gets a typed repository.
+`New` เอา connection จาก `ctx.DBMongo()` และเอา deadline จาก `ctx` ส่วน `NewIn` ผูกกับ
+`core.IMongoDB` ตัวที่ระบุ ใช้เมื่ออยากได้ repository แบบมี type จาก handle ของ transaction
+หรือจาก cluster ที่สอง
 
 ## Copy-on-write
 
-Every chainable method returns a **new** repository. A base query can be shared,
-branched and reused without one branch seeing another's conditions:
+ทุก method ที่ต่อ chain ได้คืน repository ตัว**ใหม่** query ตั้งต้นจึงใช้ร่วมกัน แตกแขนง
+และใช้ซ้ำได้ โดยแขนงหนึ่งไม่เห็นเงื่อนไขของอีกแขนง:
 
 ```go
 base := mongorepo.New[User](ctx).Eq("tenant_id", tenantID)
@@ -90,40 +89,43 @@ active, _   := base.Eq("status", "active").Count()
 inactive, _ := base.Eq("status", "inactive").Count()
 ```
 
-A `Repo[D]` value is a *query*, not a connection. Nothing to close, and safe to
-hold on a struct.
+ค่า `Repo[D]` คือ *query* ไม่ใช่ connection ไม่มีอะไรต้องปิด และเก็บไว้ใน struct ได้อย่างปลอดภัย
 
-## Conditions accumulate
+<a id="conditions-accumulate"></a>
 
-Conditions AND together, and two conditions on the **same field** become an
-explicit `$and` rather than the second silently replacing the first:
+## เงื่อนไขสะสมกันไปเรื่อยๆ
+
+เงื่อนไขทั้งหมดเชื่อมกันด้วย AND และถ้ามีสองเงื่อนไขบน **field เดียวกัน** จะกลายเป็น `$and` ชัดๆ
+ไม่ใช่ตัวที่สองทับตัวแรกไปเงียบๆ:
 
 ```go
 users.Gte("age", 18).Lte("age", 65)
 // → {"$and": [{"age": {"$gte": 18}}, {"age": {"$lte": 65}}]}
 ```
 
-Which is worth knowing because the naive `bson.M` version of the same thing
-silently keeps only the last one.
+ที่ควรรู้ไว้เพราะถ้าเขียนเรื่องเดียวกันนี้ด้วย `bson.M` แบบตรงๆ มันจะเหลือแค่เงื่อนไขสุดท้าย
+โดยไม่บอกอะไรเลย
 
 ## Errors
 
-Finishers return `core.IError`. Nothing matched is `core.ErrDocumentNotFound`:
+finisher คืน `core.IError` กรณีที่ไม่มีอะไรตรงเงื่อนไขคือ `core.ErrDocumentNotFound`:
 
 ```go
 user, err := users.Eq("email", email).FindOne()
 switch {
 case errors.Is(err, core.ErrDocumentNotFound):
-    return c.NewError(err, errmsgs.UserNotFound)      // 404
+    return c.NewError(err, emsgs.UserNotFound)      // 404
 case err != nil:
     return err
 }
 ```
 
-`Count`, `Exists` and `FindAll` never report emptiness as an error — zero
-documents is an answer.
+`Count`, `Exists` และ `FindAll` ไม่เคยรายงานความว่างเปล่าเป็น error
+การไม่มี document เลยก็เป็นคำตอบอย่างหนึ่ง
 
-## Escape hatches
+<a id="escape-hatches"></a>
+
+## เมื่อต้องลงไปใต้ repository
 
 ```go
 users.DB()              // core.IMongoDB
@@ -133,13 +135,13 @@ users.FindOptions()     // the sort/limit/skip/projection built so far
 users.BulkWrite(models, ordered)
 ```
 
-`Filter()` is the one to reach for when a query has to be handed to something the
-repository does not wrap — a `$lookup` sub-pipeline, a `Watch`, a driver call —
-because it means the conditions were still written once.
+`Filter()` คือตัวที่ควรหยิบมาใช้เมื่อต้องส่ง query ต่อให้สิ่งที่ repository ไม่ได้ครอบไว้
+เช่น sub-pipeline ของ `$lookup`, `Watch` หรือการเรียก driver ตรงๆ
+เพราะเงื่อนไขก็ยังเขียนไว้แค่ครั้งเดียว
 
 ## Mocking
 
-Depend on the narrow interfaces rather than the struct:
+ให้โค้ดพึ่ง interface แคบๆ แทนที่จะพึ่ง struct:
 
 ```go
 type Users interface {
@@ -148,9 +150,9 @@ type Users interface {
 }
 ```
 
-For a unit test, embed `core.IMongoDB` in a fake and implement only the methods
-under test — anything else panics rather than quietly returning a zero value.
+ใน unit test ให้ฝัง `core.IMongoDB` ไว้ใน fake แล้ว implement เฉพาะ method ที่กำลังทดสอบ
+ตัวอื่นที่ถูกเรียกจะ panic แทนที่จะคืน zero value ไปเงียบๆ
 
-There is no in-memory Mongo, and there will not be: a fake query engine passes
-tests that a real server fails, which is worse than no test. Run against a real
-one with `make test-integration` — see [Testing](./testing-integration.md).
+ไม่มี Mongo แบบ in-memory ให้ และจะไม่มี เพราะ query engine ปลอมทำให้ test ผ่าน
+ทั้งที่รันกับ server จริงแล้วไม่ผ่าน ซึ่งแย่กว่าไม่มี test ให้รันกับ Mongo จริงด้วย `make test-integration`
+ดู [Testing](./testing-integration.md)

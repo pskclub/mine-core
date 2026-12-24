@@ -241,7 +241,9 @@ for _, doc := range docs {
 }
 ```
 
-⚠️ system prompt ต้องนิ่งทุกไบต์ — timestamp หรือ request id ที่แทรกอยู่ข้างในทำให้ cache ไม่ติดทั้งก้อน ดู [Prompt caching](./ai-providers.md#prompt-caching)
+::: warning
+system prompt ต้องนิ่งทุกไบต์ — timestamp หรือ request id ที่แทรกอยู่ข้างในทำให้ cache ไม่ติดทั้งก้อน ดู [Prompt caching](./ai-providers.md#prompt-caching)
+:::
 
 ---
 

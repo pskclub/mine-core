@@ -23,10 +23,12 @@ runner := core.NewJobRunner(app, reg)   // = NewMemoryJobStore() + NewMemoryJobQ
 สิ่งที่หายไปเมื่อ restart: run ที่ `queued`, run ที่กำลังรันแล้วถูก requeue ตอน shutdown,
 และประวัติทั้งหมด `runner.Runs()` หลัง restart จึงว่างเปล่า
 
-## Durable runs (SQL)
+<a id="durable-runs-sql"></a>
 
-For history and restart safety, use the repository-backed store — GORM
-underneath, no extra infrastructure. The runs table doubles as the queue.
+## เก็บ run ถาวร (SQL)
+
+ถ้าต้องการประวัติและไม่อยากให้ run หายตอน restart ใช้ store ที่ทำงานบน repository —
+ข้างใต้คือ GORM ไม่ต้องมี infrastructure เพิ่ม ตารางของ run ทำหน้าที่เป็นคิวไปในตัว
 
 ```go
 import "github.com/pskclub/mine-core/v2/jobstore"
@@ -39,7 +41,7 @@ runner := core.NewJobRunner(app, reg,
 )
 ```
 
-Placement is configurable, without any global state:
+เลือกได้ว่าจะเก็บไว้ที่ไหน โดยไม่มี global state:
 
 ```go
 jobstore.New(app,
@@ -65,6 +67,16 @@ core **ไม่เคย** รัน migration ให้เอง: service ส�
 เรียก `Migrate(db)` ตอน boot ได้ใน service เล็กๆ ส่วนที่อื่นให้รันมันครั้งเดียวกับ database
 เปล่าแล้วเอา DDL ที่ได้เข้าเครื่องมือ migration ของตัวเอง — ดู [Migrations](./migrations.md)
 
+`Migrate` สร้าง `params`, `result`, `error` และ `attrs` เป็น `text` ถ้าอยากใช้ `json` หรือ `jsonb`
+เพื่อ query ข้างใน ก็เปลี่ยนใน migration ของตัวเองได้ store อ่านและเขียนได้ทุกแบบ และ `Migrate`
+ไม่แก้ชนิดของคอลัมน์เหล่านี้ในตารางที่มีอยู่แล้ว จึงเรียกซ้ำตอน boot ได้โดยไม่ lock ตารางเพื่อเปลี่ยนชนิดกลับ
+
+::: warning ใช้ postgres กับ v2.4.0 หรือเก่ากว่า
+รุ่นเหล่านั้นอ่าน `params` กับ `result` ที่เป็น `text` กลับมาไม่ได้ run ที่มี parameter รออยู่ตัวเดียว
+ก็ทำให้ worker หยิบงานไม่ได้เลย (`500 DATABASE_ERROR`, ใน log คือ `unsupported Scan … type string`)
+อัปเดต mine-core แล้วใช้ตารางเดิมต่อได้ทันที ไม่ต้องรัน SQL ส่วนตารางที่เปลี่ยนเป็น `jsonb` ไว้แล้วก็ไม่ต้องเปลี่ยนกลับ
+:::
+
 ### query ประวัติได้เหมือนตารางอื่น
 
 `core.JobRun` เป็น `core.IModel` ธรรมดา ประวัติ job จึง query ด้วย repository ตัวเดิม
@@ -88,9 +100,13 @@ repository.New[core.JobRun](ctx).
     FindAll()
 ```
 
+run แบบนี้ runner ปิดให้เองเมื่อเลยเวลาของมัน — ดู
+[Worker ที่ตายกลางทาง](./jobs-running.md#worker-ที่ตายกลางทาง) ประวัติของมันค้นได้จาก
+`status = 'failed'` ที่ `error` มี code `JOB_WORKER_LOST`
+
 ## เขียน backend เอง
 
-Both are interfaces, so a Mongo or Redis backend is a drop-in replacement.
+ทั้งคู่เป็น interface backend บน Mongo หรือ Redis จึงเสียบแทนได้ทันที
 
 ```go
 type IJobStore interface {
@@ -142,26 +158,41 @@ type IStoreBackedQueue interface {
 }
 ```
 
-A queue whose storage *is* the store implements `core.IStoreBackedQueue`
-(`SharesStore() bool`). The runner then skips `Enqueue` after writing a run:
-writing it is already what makes it available, and a second write can flip a
-run back to queued after another worker claimed it — running it twice.
+queue ที่ใช้ storage *เดียวกับ* store ให้ implement `core.IStoreBackedQueue`
+(`SharesStore() bool`) runner จะได้ไม่เรียก `Enqueue` หลังเขียน run: แค่เขียนลงไป
+run ก็พร้อมให้หยิบแล้ว ถ้าเขียนซ้ำอีกครั้ง run อาจถูกพลิกกลับเป็น queued
+หลังจาก worker อีกตัวหยิบไปแล้ว — กลายเป็นรันสองครั้ง
 
 queue ที่เก็บของตัวเอง (in-memory, redis, RabbitMQ) ไม่ต้อง implement อันนี้ และจะได้
 `Enqueue` ตามปกติ
 
+### store ที่ปิด run ของ worker ที่ตายได้
+
+```go
+type ILostRunStore interface {
+    CloseLostRun(ctx context.Context, run *JobRun, idleSince time.Time) (bool, IError)
+}
+```
+
+implement เพิ่มจาก `IJobStore` เมื่ออยากให้ runner
+[ปิด run ที่ worker ตายไปแล้ว](./jobs-running.md#worker-ที่ตายกลางทาง) ให้ ทั้ง memory และ
+SQL มีให้แล้ว store ที่ไม่มีเมธอดนี้ยังใช้ได้เหมือนเดิม แค่ run แบบนั้นจะค้างอยู่
+
+เงื่อนไข (`status` ยังเป็น `running`, `attempt` เดิม, `updated_at` ไม่ใหม่กว่า `idleSince`)
+ต้องอยู่ใน**คำสั่งเขียนเดียวกัน** ไม่ใช่อ่านมาเช็คก่อนแล้วค่อยเขียน เพราะ worker อาจเขียน
+ผลจริงเข้ามาระหว่างนั้น
+
 ### พิสูจน์ว่ามันถูก
 
-A new backend is correct when it passes the shared conformance suite:
+backend ใหม่ถือว่าถูกต้องเมื่อผ่าน conformance suite ชุดเดียวกับตัวอื่น:
 
 ```sh
 make test-integration        # or: go test --tags=integration ./...
 ```
 
-It runs the same contract against every backend — in-memory, SQL through the
-repository, and (when `test.env` points at one) the database your service really
-uses. Adding a backend means adding one line to `backends()` in
-`jobstore/repo_store_test.go`.
+มันตรวจทุก backend ด้วยสัญญาชุดเดียวกัน — in-memory, SQL ผ่าน repository และ
+(เมื่อ `test.env` ชี้ไว้) database ที่ service ใช้จริง ถ้าจะเพิ่ม backend
+ให้เพิ่มหนึ่งบรรทัดใน `backends()` ที่ `jobstore/repo_store_test.go`
 
 ชุดนี้จับสิ่งที่เขียนเองแล้วมักพลาด: run ที่ถูก reserve พร้อมกันโดยสอง worker,
 `FindActive` ที่ต้องไม่คืน run ที่จบแล้ว, และ log ที่ต้องเรียงตาม `seq` ข้าม attempt

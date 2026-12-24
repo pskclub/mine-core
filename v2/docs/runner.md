@@ -28,14 +28,20 @@ if err := r.Run(); err != nil {
 
 ลำดับที่ Runner เดิน:
 
-| ลำดับ | ทำอะไร | ทำไมตรงนี้ |
+| ลำดับ | ทำอะไร | เวลาที่ให้ |
 |---|---|---|
-| 1 | `BeforeStop` hooks | deregister จาก service registry ก่อน traffic จะยังมาอยู่ |
-| 2 | หยุด scheduler + MQ consumer | ทั้งคู่คือแหล่งงานใหม่ — tick หรือ message ระหว่าง drain คืองานที่จะถูก cancel ในอีกไม่กี่วินาที |
-| 3 | drain job runner | run ที่กำลังทำอยู่ได้ทำจนจบ |
-| 4 | drain service อื่นๆ + HTTP + `ModuleSet.Stop` | request ที่ค้างได้ตอบ แล้ว module ค่อยหยุด |
-| 5 | `app.Shutdown()` | หยุด subscriber แล้วปิด pool — ตอนนี้ไม่มีใครถืออยู่แล้ว |
-| 6 | `AfterStop` hooks | สิ่งสุดท้ายก่อน process จบ |
+| 1 | **HTTP**: ปฏิเสธ connection ใหม่ แล้วรอ request ที่ค้างให้ตอบจนจบ | `WithDrainTimeout` |
+| 2 | `BeforeStop` hooks | นับ `WithDrainTimeout` ใหม่ ใช้ร่วมกันข้อ 2–4 |
+| 3 | หยุด scheduler + MQ consumer ซึ่งเป็นแหล่งงานใหม่ | 〃 |
+| 4 | drain job runner แล้ว service อื่นๆ แล้ว `ModuleSet.Stop` | 〃 |
+| 5 | `app.Shutdown()` หยุด subscriber แล้วปิด pool — ตอนนี้ไม่มีใครถืออยู่แล้ว | `WithCloseTimeout` |
+| 6 | `AfterStop` hooks สิ่งสุดท้ายก่อน process จบ | ไม่จำกัด |
+
+::: warning
+**`BeforeStop` ทำงานหลัง HTTP drain เสร็จแล้ว ไม่ใช่ก่อน** scheduler กับ consumer ก็ยังทำงานอยู่ระหว่างที่รอ request
+สิ่งที่ต้องทำ*ก่อน*หยุดรับ request จึงใส่ใน `BeforeStop` ไม่ได้ ดู
+[ทำบางอย่างก่อน HTTP เริ่ม drain](#before-the-http-drain) (process ที่ไม่มี `RunHTTP` เริ่มที่ข้อ 2 เลย)
+:::
 
 ## Boot log
 
@@ -55,12 +61,46 @@ core.RunService(s...)        // อะไรก็ได้ที่มี Start
 
 core.WithDrainTimeout(20*time.Second)
 core.WithCloseTimeout(10*time.Second)
-core.BeforeStop(func(ctx context.Context) error { return registry.Deregister(ctx) })
+core.BeforeStop(func(ctx context.Context) error { return flushBuffer(ctx) })   // หลัง HTTP drain, pool ยังเปิดอยู่
 core.AfterStop(func() { log.Println("bye") })
 ```
 
-⚠️ **`WithDrainTimeout` ต้องน้อยกว่า `terminationGracePeriodSeconds` ของ Kubernetes**
-ไม่งั้น process ถูกฆ่ากลาง drain แล้วลำดับทั้งหมดข้างบนก็ไม่เคยเกิดขึ้นจริง
+::: warning
+**เวลาปิดทั้งหมดต้องน้อยกว่า `terminationGracePeriodSeconds` ของ Kubernetes** ไม่งั้น process ถูกฆ่ากลาง drain
+แล้วลำดับทั้งหมดข้างบนก็ไม่เคยเกิดขึ้นจริง drain ของ HTTP กับของส่วนที่เหลือนับแยกกัน กรณีแย่สุดจึงเป็น
+
+`WithDrainTimeout × 2 + WithCloseTimeout`
+
+ค่า default คือ 10 × 2 + 10 = 30 วินาที **เท่ากับ** grace period ตั้งต้นของ Kubernetes พอดี ไม่เหลือเผื่อ
+ให้ลดเวลาลง หรือตั้ง `terminationGracePeriodSeconds` เป็น 45 ขึ้นไป ถ้ามี job ที่ไม่เช็ก `IsStopping()` ให้บวก
+`StopGrace` (30 วินาที) ของมันเพิ่มด้วย
+:::
+
+<a id="before-the-http-drain"></a>
+
+## ทำบางอย่างก่อน HTTP เริ่ม drain
+
+ถอนตัวออกจาก service registry หรือปิด SSE กับ websocket ที่ไม่มีวันจบเอง ต้องเกิดตอนที่ server ยังรับ request อยู่
+ให้ดักสัญญาณเองแล้วค่อยบอก Runner ให้หยุดด้วย `RunContext`:
+
+```go
+sig, stop := signal.NotifyContext(context.Background(), core.ShutdownSignals...)
+defer stop()
+
+ctx, cancel := context.WithCancel(context.Background())
+defer cancel()
+
+go func() {
+    <-sig.Done()
+    _ = registry.Deregister()   // ยังรับ request ตามปกติ
+    hub.CloseAll()              // ปิด SSE / websocket ไม่งั้น drain รอจนหมดเวลา
+    cancel()                    // จากตรงนี้ HTTP เริ่ม drain
+}()
+
+if err := core.NewRunner(app, opts...).RunContext(ctx); err != nil {
+    log.Fatal(err)
+}
+```
 
 ## RunnerService
 
@@ -75,9 +115,9 @@ type RunnerService interface {
 ```
 
 `IMQConsumer` กับ `ISubscriber` ใส่ตรงนี้ **ไม่ได้** — เมธอดคืน `IError` ไม่ใช่ `error`
-(`IError` ที่เป็น nil ไม่เท่ากับ `error` ที่เป็น nil) `App` จำ subscriber ไว้ตั้งแต่ตอนสร้าง
+signature จึงไม่ตรงกับ interface และ compile ไม่ผ่าน `App` จำ subscriber ไว้ตั้งแต่ตอนสร้าง
 และ `app.Shutdown()` หยุดให้ในขั้นที่ 5 อยู่แล้ว ส่วน consumer ที่ต้องการให้ Runner
-**start** ให้ด้วย และหยุดตั้งแต่ขั้นที่ 2 ใช้ `core.RunMQ(c)`
+**start** ให้ด้วย และหยุดตั้งแต่ขั้นที่ 3 ใช้ `core.RunMQ(c)`
 
 ## Modules
 

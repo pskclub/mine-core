@@ -33,6 +33,11 @@ var defaultScrubKeys = []string{
 	"api_key", "apikey", "access_key", "private", "credential", "dsn",
 	"cookie", "session", "signature", "otp", "pin", "cvv", "card_number",
 	"jwt", "refresh", "salt", "seed", "mnemonic",
+	// identity documents: an ID card number and the laser code on its back are
+	// together what an identity check asks for. Both spellings, because JSON
+	// from a frontend is camelCase and lower-casing drops the word boundary
+	"id_card", "idcard", "citizen_id", "citizenid", "national_id", "nationalid",
+	"laser_code", "lasercode", "laser_id", "laserid", "passport",
 }
 
 // scrubber masks sensitive data on its way to Sentry.

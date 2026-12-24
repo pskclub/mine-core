@@ -29,6 +29,27 @@ err := core.New(http.StatusBadRequest, "BAD_REQUEST", "bad request")
 err := core.Newf(http.StatusConflict, "CONFLICT", "user %d already exists", id)
 ```
 
+ตัวสร้างทั้งหมดคืน `*core.Error` (concrete) ส่วน `ctx.NewError` คืน `core.IError` (interface):
+
+```go
+func New(status int, code string, message string) *core.Error
+func Newf(status int, code string, format string, args ...any) *core.Error
+func Wrap(err error, message string) *core.Error                      // err เป็น nil → nil
+func WrapAs(err error, as *core.Error, op string) *core.Error          // err เป็น nil → nil
+func From(err error) *core.Error                                      // err เป็น nil → nil
+
+NewError(err error, errorType core.IError, args ...any) core.IError   // method ของ ctx: ไม่มีวันคืน nil
+```
+
+`*core.Error` เป็น `core.IError` อยู่แล้ว จึง `return core.New(...)` จาก function ที่คืน `core.IError`
+หรือ `error` ได้เลย และต่อ builder (`WithMessage`, `WithFields`, …) ได้ก่อนคืน
+
+::: warning
+**อย่าคืน `core.Wrap(err, ...)` โดยไม่เช็ก `err` ก่อน** `Wrap(nil, …)` คืน `*core.Error` ที่เป็น nil
+พอกลายเป็น `core.IError` หรือ `error` มันจะ**ไม่เท่ากับ `nil`** อีกต่อไป (กติกาของ interface ใน Go)
+ผู้เรียกจึงเห็นว่าล้มทั้งที่สำเร็จ เขียน `if err != nil { return core.Wrap(err, "…") }` แล้ว `return nil` แยกเสมอ
+:::
+
 ## ห่อ error จากภายนอก (Wrap)
 
 `Wrap` เปลี่ยน error ธรรมดาให้เป็น `*core.Error` (default 500) โดย **ไม่ panic** และ
@@ -48,6 +69,52 @@ if dbErr != nil {
 return core.Wrap(errmsgs.NotFound, "loading user")  // ยังเป็น 404 NOT_FOUND
 ```
 
+ข้อความที่เติมเข้าไป **client เห็นด้วย** (`"loading user: not found"`) ถ้าอยากให้ป้ายนี้อยู่แค่ใน log กับ
+Sentry ให้ใช้ `WrapAs` ซึ่งตอบ client ด้วยข้อความของ sentinel ที่ส่งเข้าไป:
+
+```go
+return core.WrapAs(err, errmsgs.DBError, "monthly report")   // client ได้ "database internal error"
+```
+
+<a id="return-err-or-newerror"></a>
+
+## `return err` หรือ `ctx.NewError(err, err)`
+
+กติกาข้อเดียว: **ชั้นแรกที่ถือ `ctx` และรับ error มาจาก repository, requester, cache, storage หรือ
+capability อื่น เขียน `ctx.NewError(err, err)` หนึ่งครั้ง ทุกชั้นที่อยู่เหนือขึ้นไปเขียนแค่ `return err`**
+
+```go
+// service: ชั้นแรกที่รับ error จาก repository
+order, err := repository.New[Order](s.ctx).FindOne("id = ?", id)
+if err != nil {
+    return nil, s.ctx.NewError(err, err)
+}
+
+// handler: แค่ส่งต่อ
+order, err := service.NewOrderService(c).Find(c.Param("id"))
+if err != nil {
+    return err
+}
+```
+
+สิ่งที่ client ได้เหมือนกันทุกอย่าง ที่ต่างคือสิ่งที่เหลือไว้ให้คนไล่ปัญหา:
+
+| | `return err` เฉยๆ | `ctx.NewError(err, err)` |
+|---|---|---|
+| status, `code`, ข้อความที่ client ได้ | ของเดิม | ของเดิม |
+| Sentry (status ≥ 500) | หนึ่ง issue รายงานโดยชั้น HTTP หรือ job runner | หนึ่ง issue เท่ากัน และ stack ชี้มาที่บรรทัดนี้ |
+| log (status ≥ 500) | มีแค่ access line (`GET /orders/1 500 … DATABASE_ERROR`) **ไม่บอกสาเหตุ** | เพิ่มบรรทัด `request error` ที่มี `cause` เป็นข้อความจริงของ driver และ `source` เป็นไฟล์ที่เรียก |
+| status ต่ำกว่า 500 (404, 409, …) | ไม่มีอะไรต่าง | ไม่มีอะไรต่าง |
+
+ตัวอย่างสั้นๆ ในคู่มือหลายที่เขียน `return err` จาก repository ตรงๆ ซึ่งไม่ผิด แค่ log จะไม่บอกว่า
+database ตอบว่าอะไร สิ่งที่ควรจำเพิ่ม:
+
+- **error ที่เราสร้างเองกับ error จาก `BindWithValidate` ให้ `return err`** มันไม่มีสาเหตุซ่อนอยู่ข้างใน
+- **จะเปลี่ยนคำตอบ ให้เปลี่ยนตัวที่สอง**: `ctx.NewError(err, emsgs.OrderNotFound)`
+- **อย่าห่อซ้ำทุกชั้น** Sentry ยังได้ issue เดียว แต่ log จะมีบรรทัด `request error` เพิ่มทุกครั้งที่ห่อ
+- **เช็ก nil ก่อนเสมอ** `ctx.NewError(nil, errmsgs.DBError)` คืน error 500 ไม่ใช่ `nil`
+  `return ctx.NewError(rows.Err(), errmsgs.DBError)` ท้าย loop จึงล้มทุกครั้งแม้อ่านครบแล้ว
+
 ## Sentinel ที่ใช้ซ้ำได้ (package `errmsgs`)
 
 ```go
@@ -57,8 +124,17 @@ return errmsgs.NotFound          // 404 NOT_FOUND
 return errmsgs.BadRequest        // 400 BAD_REQUEST
 return errmsgs.Unauthorized      // 401 UNAUTHORIZED
 return errmsgs.DBError           // 500 DATABASE_ERROR
+return errmsgs.RequestCanceled   // 499 REQUEST_CANCELED
+return errmsgs.DuplicateKey      // 409 DUPLICATE_KEY
 return errmsgs.NotFoundCustomError("user")   // 404 USER_NOT_FOUND
 ```
+
+ในตัวอย่างของคู่มือนี้ `errmsgs.X` คือ error ของ framework ในตารางนี้ ส่วน `emsgs.X`
+(เช่น `emsgs.OrderNotFound`) คือ error ที่ **service ของคุณ** ต้องประกาศเอง ดู [Service Errors](./service-errors.md)
+
+`RequestCanceled` คือสิ่งที่ repository คืนเมื่อผู้ใช้ปิดหน้าไปก่อน query จบ — ไม่ใช่
+`DBError` เพราะ database ไม่ได้ทำอะไรผิด และเพราะต่ำกว่า 500 มันจึงไม่ขึ้น Sentry ภายใต้
+`ctx.NewError(err, err)` `errors.Is(err, context.Canceled)` ยังเป็นจริง
 
 ## เทียบ error ด้วย errors.Is / errors.As
 
@@ -188,14 +264,15 @@ b, _ := json.Marshal(err.(core.IError).JSON())
 ## Best practices
 
 - **ห้าม return error ดิบจากชั้นไหนก็ตาม** — `ctx.NewError(err, errmsgs.X)` คือสิ่งที่
-  แนบ scope ของ request และตัดสินใจว่าจะรายงานหรือไม่
+  แนบ scope ของ request และตัดสินใจว่าจะรายงานหรือไม่ ส่วน error ที่เป็น `IError` อยู่แล้ว
+  ดู[กติกาข้อเดียว](#return-err-or-newerror)
 - **log หรือ return อย่างใดอย่างหนึ่ง** — logger มี bridge ไป Sentry อยู่แล้ว
 - **status คือการตัดสินใจ ไม่ใช่การตกแต่ง**: 4xx = ผู้เรียกทำผิด (ไม่ขึ้น Sentry),
   5xx = เราทำผิด (ขึ้น) การใส่ 500 ให้ทุกอย่างทำให้ alert ไร้ความหมายภายในสัปดาห์เดียว
 - **`Wrap` เพื่อเก็บ cause** แล้วเทียบด้วย `errors.Is/As` — อย่าเทียบข้อความ error
 - **message ที่ตอบออกไปห้ามมีรายละเอียดภายใน** (ชื่อตาราง, SQL, path) — รายละเอียดอยู่ใน
   log ส่วน client ได้ `code` ที่ branch ได้
-- **ประกาศ error ของ domain ไว้ที่เดียว** ใน `errmsgs` ของ service —
+- **ประกาศ error ของ domain ไว้ที่เดียว** ใน package `emsgs` ของ service —
   [Service Errors](./service-errors.md)
 - **ไม่ panic ในเส้นทาง error** — panic เก็บไว้สำหรับความผิดพลาดตอน boot ที่ไม่ควรรันต่อ
 - **error ที่ผู้ใช้แก้ได้ ต้องบอกว่าให้แก้ยังไง** — "invalid input" ไม่ช่วยใครเลย

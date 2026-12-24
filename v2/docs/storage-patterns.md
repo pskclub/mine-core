@@ -1,8 +1,10 @@
 # Recipes & testing
 
-## Storage is the bytes, the database is the index
+<a id="storage-is-the-bytes-the-database-is-the-index"></a>
 
-The arrangement that stays healthy at every size:
+## Storage เก็บ byte ส่วน database เป็น index
+
+โครงแบบนี้อยู่ได้ดีไม่ว่าระบบจะใหญ่แค่ไหน:
 
 ```go
 type Document struct {
@@ -16,21 +18,23 @@ type Document struct {
 }
 ```
 
-Everything queryable lives in the row; the object holds only bytes. Listing a
-user's documents is then a `WHERE`, not a bucket scan
-([why](./storage-download.md#listing-is-not-a-database-index)).
+ทุกอย่างที่ต้อง query อยู่ใน row ส่วน object เก็บแค่ byte การ list เอกสารของผู้ใช้จึงเป็น
+`WHERE` ไม่ใช่การไล่อ่านทั้ง bucket
+([เพราะอะไร](./storage-download.md#listing-is-not-a-database-index))
 
-The two states this arrangement can get into, and what each costs:
+โครงแบบนี้หลุดไปได้สองสภาพ และแต่ละแบบเสียอะไรบ้าง:
 
-| | Cost | Fix |
+| | เสียอะไร | แก้ยังไง |
 |---|---|---|
-| object with no row | a few wasted bytes | a lifecycle rule on `tmp/` |
-| row with no object | a broken page | upload **before** you commit |
+| มี object แต่ไม่มี row | เปลืองที่ไม่กี่ byte | ตั้ง lifecycle rule ที่ `tmp/` |
+| มี row แต่ไม่มี object | หน้าเว็บพัง | upload **ก่อน** commit |
 
-Which is the whole reason for the ordering in
-[Uploads and transactions](./storage-upload.md#uploads-and-transactions).
+นี่คือเหตุผลทั้งหมดของลำดับใน
+[Upload กับ transaction](./storage-upload.md#uploads-and-transactions)
 
-## Per-tenant isolation
+<a id="per-tenant-isolation"></a>
+
+## แยกข้อมูลแต่ละ tenant
 
 ```go
 func tenantStore(c core.IHTTPContext) core.IStorage {
@@ -47,15 +51,15 @@ objects, _ := store.List("")         // only this tenant's
 n, _ := store.DeleteByPrefix("")     // only this tenant's
 ```
 
-Building the handle once, from the authenticated user, is what makes the
-isolation hard to forget: no call site ever writes the tenant id into a key, so
-no call site can get it wrong.
+การสร้าง handle ครั้งเดียวจากผู้ใช้ที่ authenticate แล้ว ทำให้ลืมแยก tenant ได้ยาก
+เพราะไม่มีจุดไหนในโค้ดที่ต้องเขียน tenant id ลงใน key เอง จึงไม่มีจุดไหนเขียนผิดได้
 
-It is still a namespace and not a permission — see
-[Prefixes](./storage-setup.md#prefixes). For real isolation, the bucket policy
-has to say so too.
+แต่มันก็ยังเป็นแค่ namespace ไม่ใช่สิทธิ์ ดู [Prefixes](./storage-setup.md#prefixes)
+ถ้าจะแยกกันจริงๆ bucket policy ต้องกำหนดไว้แบบเดียวกันด้วย
 
-## Generating a report a user downloads
+<a id="generating-a-report-a-user-downloads"></a>
+
+## สร้าง report ให้ผู้ใช้ดาวน์โหลด
 
 ```go
 func ExportOrders(c core.ICronjobContext, tenantID string) error {
@@ -81,12 +85,14 @@ func ExportOrders(c core.ICronjobContext, tenantID string) error {
 }
 ```
 
-The report never exists as a file on disk and never exists whole in memory. The
-row is what the user's page reads; the link is
-[signed on demand](./storage-presign.md#presigned-get-temporary-download) when
-they click.
+report ไม่เคยเป็นไฟล์บน disk และไม่เคยอยู่ใน memory ทั้งก้อน หน้าเว็บของผู้ใช้อ่านจาก row
+ส่วนลิงก์จะ
+[sign ให้ตอนที่ต้องใช้](./storage-presign.md#presigned-get-temporary-download)
+คือเมื่อผู้ใช้กด
 
-## Cleaning up
+<a id="cleaning-up"></a>
+
+## เก็บกวาด
 
 ```go
 // user action: delete everything this tenant owns
@@ -99,14 +105,15 @@ if err := repository.New[Document](ctx).Where("id = ?", id).Delete(); err != nil
 _ = ctx.Storage().Delete(doc.Key)   // best effort — an orphan is cheap
 ```
 
-Delete the row first. A row pointing at a deleted object is a broken page; an
-object with no row is a few wasted bytes that a lifecycle rule sweeps.
+ลบ row ก่อน เพราะ row ที่ชี้ไปยัง object ที่ถูกลบแล้วคือหน้าเว็บที่พัง ส่วน object ที่ไม่มี row
+แค่เปลืองที่ไม่กี่ byte และ lifecycle rule กวาดให้ได้
 
-Routine cleanup (`tmp/`, expired exports, abandoned uploads) belongs in a
-**bucket lifecycle rule**, not a job — it runs whether or not the service is
-deployed.
+การเก็บกวาดประจำ (`tmp/`, ไฟล์ export ที่หมดอายุ, upload ที่ถูกทิ้งไว้) ควรเป็นหน้าที่ของ
+**bucket lifecycle rule** ไม่ใช่ job เพราะมันทำงานไม่ว่า service จะ deploy อยู่หรือไม่
 
-## Copying an object between environments
+<a id="copying-an-object-between-environments"></a>
+
+## Copy object ข้าม environment
 
 ```go
 prod, err := core.NewStorage(prodEnv)
@@ -123,9 +130,8 @@ defer body.Close()
 return dev.Put(key, body)
 ```
 
-Streams end to end; nothing is buffered. Within one bucket use
-[`Copy`](./storage-download.md#copying-and-moving), which does not move the bytes
-at all.
+stream ตั้งแต่ต้นจนจบ ไม่มีการ buffer ถ้าอยู่ใน bucket เดียวกันให้ใช้
+[`Copy`](./storage-download.md#copying-and-moving) ซึ่งไม่ต้องย้าย byte เลย
 
 ## Testing
 
@@ -140,10 +146,12 @@ require.Equal(t, "image/png", info.ContentType)
 require.Equal(t, int64(1234), info.Size)
 ```
 
-The memory backend is a real store in-process: keys, content types, metadata,
-prefixes, listing and `Stat` all behave. Most storage tests need nothing else.
+memory backend เป็น store จริงที่อยู่ใน process ทั้ง key, content type, metadata,
+prefix, การ list และ `Stat` ทำงานได้หมด test เรื่อง storage ส่วนใหญ่ไม่ต้องใช้อะไรมากกว่านี้
 
-### Asserting on the whole path
+<a id="asserting-on-the-whole-path"></a>
+
+### Assert ทั้งเส้นทาง
 
 ```go
 func TestUploadStoresAndRecords(t *testing.T) {
@@ -172,11 +180,13 @@ func TestUploadStoresAndRecords(t *testing.T) {
 }
 ```
 
-See [HTTP tests](./testing-http.md) for the request helpers.
+ดู helper สำหรับยิง request ได้ที่ [HTTP tests](./testing-http.md)
 
-### Testing the disabled path
+<a id="testing-the-disabled-path"></a>
 
-Storage failing loudly is a *feature*, so it is worth a test:
+### Test กรณีที่ storage ปิดอยู่
+
+การที่ storage fail ให้เห็นชัดๆ เป็น *feature* จึงควรมี test:
 
 ```go
 app, _ := core.NewApp(env, core.WithStorage(core.NewNoopStorage()))
@@ -186,19 +196,21 @@ err := ctx.Storage().Put("k", strings.NewReader("v"))
 require.ErrorIs(t, err, core.ErrStorageDisabled)
 ```
 
-### What the memory backend does not prove
+<a id="what-the-memory-backend-does-not-prove"></a>
 
-| Passes in memory, can still be wrong | Because |
+### สิ่งที่ memory backend พิสูจน์ไม่ได้
+
+| ผ่านใน memory แต่ยังผิดได้ | เพราะ |
 |---|---|
-| presigned URLs | there is no signer and no server to honour the signature |
-| `PublicURL` shape | it is built from configuration the memory backend does not have |
-| multipart uploads of large bodies | no parts, no part size |
-| bucket policies, ACLs, `Public` | there is no bucket |
-| `S3()` | it returns **nil** |
+| presigned URL | ไม่มีตัว sign และไม่มี server ที่จะตรวจ signature |
+| หน้าตาของ `PublicURL` | ประกอบจาก config ที่ memory backend ไม่มี |
+| multipart upload ของ body ใหญ่ๆ | ไม่มี part และไม่มีขนาดของ part |
+| bucket policy, ACL, `Public` | ไม่มี bucket |
+| `S3()` | คืน **nil** |
 
-Run the real driver against MinIO with `make test-integration` and the `S3_*`
-keys set — see the header of `s3_integration_test.go` and
-[Integration tests](./testing-integration.md).
+รัน driver ตัวจริงกับ MinIO ด้วย `make test-integration` โดยตั้ง key `S3_*` ไว้
+ดูส่วนหัวของ `s3_integration_test.go` และ
+[Integration tests](./testing-integration.md)
 
 ```sh
 docker run -p 9000:9000 minio/minio server /data

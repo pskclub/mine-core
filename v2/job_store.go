@@ -56,7 +56,10 @@ type memoryJobStore struct {
 	logs map[string][]JobLog
 }
 
-var _ IJobStore = (*memoryJobStore)(nil)
+var (
+	_ IJobStore     = (*memoryJobStore)(nil)
+	_ ILostRunStore = (*memoryJobStore)(nil)
+)
 
 // NewMemoryJobStore creates an in-memory store.
 func NewMemoryJobStore() IJobStore {
@@ -89,6 +92,23 @@ func (s *memoryJobStore) Update(_ context.Context, run *JobRun) IError {
 	cp.UpdatedAt = time.Now()
 	s.runs[run.ID] = cp
 	return nil
+}
+
+// CloseLostRun implements ILostRunStore. Memory does not outlive the worker, so
+// it matters here for tests, and for a backend checked against this one.
+func (s *memoryJobStore) CloseLostRun(_ context.Context, run *JobRun, idleSince time.Time) (bool, IError) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cur, ok := s.runs[run.ID]
+	if !ok || cur.Status != RunRunning || cur.Attempt != run.Attempt || cur.UpdatedAt.After(idleSince) {
+		return false, nil
+	}
+	verdict, next := run.clone(), cur.clone()
+	next.Status, next.FinishedAt = verdict.Status, verdict.FinishedAt
+	next.DurationMS, next.Error = verdict.DurationMS, verdict.Error
+	next.UpdatedAt = time.Now()
+	s.runs[run.ID] = next
+	return true, nil
 }
 
 func (s *memoryJobStore) Get(_ context.Context, id string) (*JobRun, IError) {

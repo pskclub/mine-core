@@ -138,9 +138,11 @@ response บอกแค่ `INVALID_CREDENTIALS` เพราะการแย
 s.ctx.Log().Info("note created", "note_id", note.ID, "owner_id", ownerID)
 ```
 
-> ⚠️ scrubber ของ Sentry mask field อ่อนไหวให้เฉพาะ**ขาที่ออกไป Sentry** —
-> **stdout พิมพ์ครบทุก field ตามที่สั่ง** ถ้า log pipeline ส่งต่อไปที่อื่น ต้อง
-> กรองที่ชั้นนั้นเอง หรืออย่าใส่ความลับลงไปตั้งแต่แรก ([Logger](./logger.md))
+::: warning
+scrubber ของ Sentry mask field อ่อนไหวให้เฉพาะ**ขาที่ออกไป Sentry** —
+**stdout พิมพ์ครบทุก field ตามที่สั่ง** ถ้า log pipeline ส่งต่อไปที่อื่น ต้อง
+กรองที่ชั้นนั้นเอง หรืออย่าใส่ความลับลงไปตั้งแต่แรก ([Logger](./logger.md))
+:::
 
 ## ชื่อ field ให้เหมือนกันทั้ง service
 

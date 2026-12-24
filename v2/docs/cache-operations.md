@@ -4,7 +4,9 @@
 c := ctx.Cache()
 ```
 
-## Set and Get
+<a id="set-and-get"></a>
+
+## Set กับ Get
 
 ```go
 c.Set("user:1", user, time.Minute)    // structs are JSON-encoded
@@ -21,14 +23,13 @@ if errors.Is(err, core.ErrCacheMiss) {
 
 ### Encoding
 
-| `dest` / `value` | On the wire |
+| `dest` / `value` | สิ่งที่ส่งไปเก็บจริง |
 |---|---|
-| `string`, `[]byte`, `json.RawMessage` | the bytes, unchanged |
-| anything else | JSON |
+| `string`, `[]byte`, `json.RawMessage` | byte เดิม ไม่แปลง |
+| อย่างอื่นทั้งหมด | JSON |
 
-Storing a string raw matters more than it looks: a token stored as JSON comes
-back with quotes around it, and the bug shows up wherever the value is compared
-rather than where it was written.
+การเก็บ string แบบดิบสำคัญกว่าที่เห็น: token ที่เก็บเป็น JSON จะกลับมาพร้อมเครื่องหมายคำพูดครอบอยู่
+แล้ว bug ไปโผล่ตรงที่เอาค่าไปเทียบ ไม่ใช่ตรงที่เขียนมันลงไป
 
 ```go
 var s string
@@ -36,20 +37,23 @@ c.Set("token", "abc", time.Hour)
 c.Get("token", &s)          // "abc" — not "\"abc\""
 ```
 
-### TTL values
+<a id="ttl-values"></a>
 
-| Constant | Meaning |
+### ค่า TTL
+
+| ค่าคงที่ | ความหมาย |
 |---|---|
-| `core.NoExpiry` | store until deleted |
-| `core.KeepTTL` | on `Set`, keep whatever expiry the key already had |
-| `core.TTLNoExpiry` | what `TTL()` returns for a key that exists and never expires |
+| `core.NoExpiry` | เก็บไว้จนกว่าจะลบ |
+| `core.KeepTTL` | ตอน `Set` ให้คงเวลาหมดอายุเดิมของ key นั้น ไม่ว่าจะเป็นเท่าไหร่ |
+| `core.TTLNoExpiry` | ค่าที่ `TTL()` คืนเมื่อ key มีอยู่และไม่มีวันหมดอายุ |
 
-Prefer a TTL to `NoExpiry`, even when the value never changes. A key with no
-expiry and no owner is a leak that surfaces months later as a memory alert, and
-a TTL is the cheapest correctness guarantee a cache has: whatever goes stale
-fixes itself.
+เลือก TTL ก่อน `NoExpiry` แม้ค่านั้นจะไม่เคยเปลี่ยน key ที่ไม่มีทั้งเวลาหมดอายุและเจ้าของ
+คือ leak ที่จะโผล่มาอีกหลายเดือนให้หลังในรูปของ alert เรื่อง memory
+และ TTL คือหลักประกันความถูกต้องที่ราคาถูกที่สุดเท่าที่ cache มี: ค่าที่เก่าไปแล้วจะกลับมาถูกต้องเอง
 
-## Existence and expiry
+<a id="existence-and-expiry"></a>
+
+## เช็กว่ามี key ไหม และเหลืออายุเท่าไหร่
 
 ```go
 ok, _ := c.Exists("user:1")
@@ -71,41 +75,44 @@ c.Del("user:1", "token")               // absent keys are not an error
 n, _ := c.DelByPrefix("session:")      // a whole namespace
 ```
 
-`DelByPrefix` SCANs in batches rather than running `KEYS`, so it is safe against a
-production instance — but it is still *O(keyspace)*, not *O(matches)*. It walks
-every key on the instance to find yours. Fine on a deploy or an admin action;
-wrong in a request handler.
+`DelByPrefix` ไล่ SCAN ทีละ batch ไม่ได้รัน `KEYS` จึงใช้กับ instance ของ production ได้อย่างปลอดภัย —
+แต่ต้นทุนยังเป็น *O(keyspace)* ไม่ใช่ *O(จำนวนที่ตรง)* คือต้องเดินผ่านทุก key บน instance
+เพื่อหา key ของเรา ใช้ตอน deploy หรือเป็นคำสั่งของ admin ได้ แต่ไม่ควรอยู่ใน request handler
 
-## Write once: idempotency keys and one-shot flags
+<a id="write-once-idempotency-keys-and-one-shot-flags"></a>
 
-`SetNX` writes only when the key is absent, and reports whether it did:
+## เขียนครั้งเดียว: idempotency key และ flag ที่ใช้ครั้งเดียว
+
+`SetNX` เขียนเฉพาะเมื่อยังไม่มี key นั้น และบอกกลับมาว่าได้เขียนหรือไม่:
 
 ```go
 first, _ := c.SetNX("charge:"+idempotencyKey, "1", 24*time.Hour)
 if !first {
-    return ctx.NewError(nil, errmsgs.DuplicateRequest)
+    return ctx.NewError(nil, emsgs.DuplicateRequest)
 }
 ```
 
-This is the primitive behind "process this request exactly once". Give it a TTL
-longer than the window in which a client would retry, and shorter than forever.
+นี่คือกลไกเบื้องหลัง "ประมวลผล request นี้ครั้งเดียวเท่านั้น" ให้ตั้ง TTL ยาวกว่าช่วงที่ client
+อาจ retry เข้ามา แต่อย่าให้อยู่ตลอดไป
 
-> On a **disabled** cache `SetNX` returns `true` — every caller believes it is the
-> first. Deduplication is one of the things that genuinely needs a real cache;
-> guard it with `Enabled()` if a duplicate would be more than an annoyance.
+> เมื่อ cache เป็น **disabled** `SetNX` จะคืน `true` — caller ทุกตัวเชื่อว่าตัวเองมาเป็นคนแรก
+> การกันงานซ้ำเป็นเรื่องหนึ่งที่ต้องมี cache จริงๆ ถ้างานซ้ำสร้างปัญหามากกว่าแค่ความรำคาญ
+> ให้เช็ก `Enabled()` กันไว้ก่อน
 
-## Read once: OTPs and single-use tokens
+<a id="read-once-otps-and-single-use-tokens"></a>
+
+## อ่านครั้งเดียว: OTP และ token ที่ใช้ได้ครั้งเดียว
 
 ```go
 var code string
 err := c.GetDel("otp:"+phone, &code)   // read and delete in one round trip
 if errors.Is(err, core.ErrCacheMiss) {
-    return ctx.NewError(nil, errmsgs.OTPExpired)
+    return ctx.NewError(nil, emsgs.OTPExpired)
 }
 ```
 
-Read-then-delete as two calls lets the same OTP be accepted twice by two requests
-that arrive together. One round trip makes that impossible.
+ถ้าแยกเป็นสองคำสั่ง คืออ่านแล้วค่อยลบ request สองตัวที่มาพร้อมกันจะใช้ OTP เดียวกันผ่านได้ทั้งคู่
+ทำใน round trip เดียวแล้วเรื่องนี้เกิดขึ้นไม่ได้
 
 ## Batches
 
@@ -117,9 +124,8 @@ raw, _ := c.MGet("u:1", "u:2", "u:3")   // map[string][]byte; absent keys are ab
 users, _ := core.GetJSONMany[User](c, "u:1", "u:2", "u:3")   // typed
 ```
 
-`MGet` returns only the keys that were there, so the result is *empty* rather
-than an error when none exist. Iterate over the keys you asked for, not over the
-result, if you need to know which ones missed:
+`MGet` คืนเฉพาะ key ที่มีอยู่ ถ้าไม่มีสักตัว ผลลัพธ์จึง *ว่าง* ไม่ใช่ error
+ถ้าต้องรู้ว่าตัวไหน miss ให้วนตาม key ที่ขอไป ไม่ใช่วนตามผลลัพธ์:
 
 ```go
 ids := []string{"1", "2", "3"}
@@ -138,10 +144,12 @@ for i, k := range keys {
 // load only the missing ones from the database
 ```
 
-That shape — one `MGet`, one query for the misses — is the difference between
-*N* round trips and two.
+รูปแบบนี้ — `MGet` หนึ่งครั้ง กับ query หนึ่งครั้งสำหรับตัวที่ miss —
+คือความต่างระหว่าง *N* round trip กับแค่สอง
 
-## Type-safe helpers
+<a id="type-safe-helpers"></a>
+
+## Helper แบบ type-safe
 
 ```go
 user, err := core.GetJSON[User](ctx.Cache(), "user:1")
@@ -149,14 +157,16 @@ err = core.SetJSON(ctx.Cache(), "user:1", user, time.Minute)
 core.Forget(ctx.Cache(), "user:1", "user:1:permissions")
 ```
 
-`Forget` deletes and ignores the error, because failing a request over a failed
-cache *invalidation* trades a stale read for an outage. Use it where a stale
-value is survivable and `Del` where it is not.
+`Forget` ลบแล้วไม่สนใจ error เพราะการให้ request ล้มเหลวเพียงเพราะ *invalidate* cache ไม่สำเร็จ
+คือการยอมให้ระบบล่มเพื่อเลี่ยงการอ่านค่าเก่า ใช้ตัวนี้ในจุดที่ค่าเก่ายังพอรับได้
+และใช้ `Del` ในจุดที่รับไม่ได้
 
-## Changing the shape of a cached value
+<a id="changing-the-shape-of-a-cached-value"></a>
 
-A cached JSON document written by an older deploy will not decode into the new
-struct. Two answers, and only one of them is safe:
+## เมื่อรูปร่างของค่าใน cache เปลี่ยน
+
+JSON ใน cache ที่ deploy ก่อนหน้าเขียนไว้จะ decode เข้า struct ใหม่ไม่ได้
+ทางออกมีสองทาง และมีทางเดียวที่ปลอดภัย:
 
 ```go
 // ✅ the key changes with the shape — old values expire on their own
@@ -165,11 +175,13 @@ core.SetJSON(c, "user:v2:"+id, user, time.Minute)
 // ❌ hoping the old value is still readable
 ```
 
-`Remember` already treats a decode failure as a miss and reloads
-([patterns](./cache-patterns.md)), so a plain cache-aside path recovers by
-itself. Anything reading a key directly does not.
+`Remember` ถือว่า decode ไม่ผ่านคือ miss แล้วโหลดใหม่อยู่แล้ว
+([patterns](./cache-patterns.md)) เส้นทางที่เป็น cache-aside ธรรมดาจึงฟื้นเองได้
+ส่วนโค้ดที่อ่าน key ตรงๆ จะไม่ฟื้นเอง
 
-## The raw client
+<a id="the-raw-client"></a>
+
+## ใช้ raw client
 
 ```go
 rdb := ctx.Cache().Redis()      // nil for the memory and disabled backends
@@ -179,6 +191,6 @@ if rdb == nil {
 err := rdb.ZAdd(ctx, ctx.Cache().Prefix()+"leaderboard", redis.Z{…}).Err()
 ```
 
-Sorted sets, streams, HyperLogLog, Lua — everything the interface does not wrap
-is here. Two things to remember: `Redis()` is **nil** on the memory and disabled
-backends, and it does **not** apply the prefix.
+Sorted set, stream, HyperLogLog, Lua — ทุกอย่างที่ interface ไม่ได้ห่อไว้ให้อยู่ตรงนี้
+จำไว้สองเรื่อง: `Redis()` เป็น **nil** บน memory backend และ disabled backend
+และมัน **ไม่** ใส่ prefix ให้

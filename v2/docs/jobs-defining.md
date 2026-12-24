@@ -29,7 +29,7 @@ JSON ของ run ใส่ `P`, validate ให้ และอ่าน schem
 core.JobDef{
     Name:        "settlement",
     Description: "ตัดยอดรายวัน",
-    Schedule:    core.Cron("0 2 * * *"),
+    Schedule:    core.CronIn(bangkok, "0 2 * * *"),   // time.LoadLocation("Asia/Bangkok")
     Queue:       "heavy",
     Timeout:     10 * time.Minute,
     StopGrace:   time.Minute,
@@ -48,7 +48,7 @@ core.JobDef{
 |---|---|---|
 | `Name` | – (บังคับ) | ตัวระบุ job ใช้ตอน trigger, pause, ดู log |
 | `Description` | – | ข้อความที่หน้า admin แสดง |
-| `Schedule` | `nil` = manual-only | `core.Cron(...)`, `core.CronIn(loc, ...)`, `core.CronWithSeconds(...)`, `core.Every(d)` |
+| `Schedule` | `nil` = manual-only | `core.CronIn(loc, ...)`, `core.Cron(...)` (อ่านตาม timezone ของ [scheduler](./scheduler.md#timezone)), `core.CronWithSeconds(...)`, `core.Every(d)` |
 | `Queue` | `"default"` | ป้ายบอกว่า worker กลุ่มไหนหยิบ — [ดู queue](./jobs-running.md#queue-แยกงานหนักออกจากงานเบา) |
 | `Timeout` | 5 นาที | context ของ run ถูก cancel เมื่อครบ |
 | `StopGrace` | 30 วินาที | รอ handler คืนค่าหลังถูก cancel ก่อนจะทิ้งมันไป |
@@ -66,10 +66,10 @@ core.JobDef{
 
 ## Parameters
 
-`RegisterJob` decodes the run's JSON into your struct and validates it before the
-handler is called — the same contract as an HTTP payload, and the **same
-[validation builder](./validation.md)**, because a run context *is* a
-`core.IContext`:
+`RegisterJob` decode JSON ของ run ลง struct แล้ว validate ให้ก่อนเรียก handler —
+สัญญาเดียวกับ payload ของ HTTP และใช้
+**[validation builder](./validation.md) ตัวเดียวกัน** เพราะ context ของ run
+*คือ* `core.IContext`:
 
 ```go
 type ReportParams struct {
@@ -95,13 +95,13 @@ core.RegisterJob(reg, core.JobDef{Name: "report"},
 runner.Trigger(ctx, "report", &ReportParams{Date: utils.ToPointer("2026-07-01")})
 ```
 
-Everything in [validation.md](./validation.md) applies unchanged — field builders,
-`Each`/`Nested`, `Unique`/`Exists` with scopes, `Check`/`CheckDB`, custom
-messages. DB-backed rules query through the run's own connections, so they are
-cancelled with the run like any other query.
+ทุกอย่างใน [validation.md](./validation.md) ใช้ได้เหมือนเดิม — field builder,
+`Each`/`Nested`, `Unique`/`Exists` พร้อม scope, `Check`/`CheckDB` และข้อความที่กำหนดเอง
+rule ที่ต้องใช้ DB จะ query ผ่าน connection ของ run เอง จึงถูกยกเลิกไปพร้อม run
+เหมือน query อื่นๆ
 
-Violations fail the run **before the handler is called**, and land on the run
-itself in the same shape the HTTP layer returns:
+ถ้ามี violation run จะ fail **ก่อนที่ handler จะถูกเรียก** และรายละเอียดจะอยู่บนตัว run เอง
+ในรูปแบบเดียวกับที่ชั้น HTTP คืน:
 
 ```json
 {
@@ -111,21 +111,40 @@ itself in the same shape the HTTP layer returns:
     "status": 400,
     "fields": {
       "date":  { "code": "INVALID_DATE",  "message": "The date field must be a valid date" },
-      "email": { "code": "NOT_EXISTS",    "message": "The email field does not exist" }
+      "email": { "code": "NOT_EXISTS",    "message": "The email field's value does not exist" }
     }
   }
 }
 ```
 
-> ⚠️ A **scheduled** run passes no parameters, so the struct arrives with its
-> zero values. If a field is `Required()`, every scheduled run will fail
-> validation. For a job that is both scheduled *and* parameterised, validate the
-> shape (`Date()`, `Between()`, …) and default the value in the handler, or keep
-> the job manual-only.
+**`Trigger` ไม่ตรวจ parameter ให้** มันแค่สร้าง run แล้วคืนกลับทันที parameter ที่ผิดจึงไม่ทำให้ `Trigger` คืน error
+แต่ได้ run ที่จบเป็น `failed` ทีหลัง และความล้มเหลวจาก validation **นับเป็น attempt ตามปกติ** job ที่ตั้ง
+`MaxAttempts: 3` จะรอ backoff แล้วตกด้วยเหตุผลเดิมครบสามครั้ง ถ้าผู้เรียกควรรู้ทันที ให้ตรวจก่อน trigger
+ด้วย `Valid` ตัวเดียวกัน:
 
-`IValidate` (`Valid() core.IError`, no context) is supported too, for parameters
-with no DB rules. Both work whether the parameter type is a struct or a pointer
-to one.
+```go
+func RunReport(c core.IHTTPContext) error {
+    var params ReportParams
+    if err := c.BindWithValidate(&params); err != nil {   // 400 ตั้งแต่ request
+        return err
+    }
+    run, err := runner.Trigger(c, "report", &params, core.TriggerOptions{By: c.GetUser().ID})
+    if err != nil {
+        return err
+    }
+    return c.JSON(http.StatusAccepted, map[string]any{"run_id": run.ID})
+}
+```
+
+::: warning
+run ที่มา **ตามเวลา** ไม่ส่ง parameter struct จึงมาพร้อม zero value ถ้ามี field ไหนเป็น
+`Required()` ทุก run ตามเวลาจะตก validation สำหรับ job ที่ทั้งตั้งเวลา *และ* รับ parameter
+ให้ตรวจแค่รูปแบบ (`Date()`, `Between()`, …) แล้วใส่ค่า default ใน handler
+หรือไม่ก็ให้ job นั้นสั่งรันเองอย่างเดียว
+:::
+
+`IValidate` (`Valid() core.IError` ไม่รับ context) ก็ใช้ได้ สำหรับ parameter ที่ไม่มี DB rule
+ทั้งสองแบบใช้ได้ไม่ว่า type ของ parameter จะเป็น struct หรือ pointer ไปยัง struct
 
 อ่าน parameter เองก็ได้ ถ้า job ลงทะเบียนด้วย `Register` ธรรมดา:
 
@@ -136,11 +155,13 @@ if err := c.Params(&p); err != nil {   // decode + validate ในขั้น�
 }
 ```
 
-## Publishing the parameter schema
+<a id="publishing-the-parameter-schema"></a>
 
-A job also advertises **what** it accepts, so an admin API can list the jobs and
-a UI can build the "run now" form on its own. Declare it on the `JobDef`, next to
-everything else about the job — the parameter struct stays a plain data type:
+## ประกาศ schema ของ parameter
+
+job ยังประกาศได้ด้วยว่ามันรับ **อะไร** admin API จึงแสดงรายการ job ได้
+และ UI สร้างฟอร์ม "run now" ได้เอง ประกาศไว้บน `JobDef` ข้างๆ เรื่องอื่นของ job
+ส่วน struct ของ parameter ยังเป็น data type ธรรมดา:
 
 ```go
 core.RegisterJob(reg, core.JobDef{
@@ -165,20 +186,22 @@ core.RegisterJob(reg, core.JobDef{
 `ArrayParam(name, item)` · `ObjectParam(name, fields…)` · `AnyParam` ·
 `CustomParam(name, kind)`.
 
-**Chained on any of them**:
+**ต่อท้ายตัวไหนก็ได้**:
 
 | | |
 |---|---|
-| `.Required()` `.Desc(…)` `.Default(…)` `.Example(…)` `.Label(…)` | what a form shows |
-| `.Enum(values…)` `.Options(Opt(v, label)…)` | a fixed set, with display text when it differs from the value |
-| `.Min(n)` `.Max(n)` `.Between(a, b)` `.Pattern(re)` `.Multiline()` | constraints the form can enforce before submitting |
-| `.Kind(…)` `.Meta(key, value)` `.With(fn)` | anything this package does not model |
+| `.Required()` `.Desc(…)` `.Default(…)` `.Example(…)` `.Label(…)` | สิ่งที่ฟอร์มแสดง |
+| `.Enum(values…)` `.Options(Opt(v, label)…)` | ชุดค่าตายตัว พร้อมข้อความที่แสดงเมื่อไม่ตรงกับค่าจริง |
+| `.Min(n)` `.Max(n)` `.Between(a, b)` `.Pattern(re)` `.Multiline()` | ข้อจำกัดที่ฟอร์มบังคับได้ก่อน submit |
+| `.Kind(…)` `.Meta(key, value)` `.With(fn)` | อะไรก็ตามที่แพ็กเกจนี้ไม่ได้มีไว้ให้ |
 
-### Customising further
+<a id="customising-further"></a>
 
-`CustomParam` takes any kind you like, and `Meta` carries whatever your UI needs
-— a widget, a group, an ordering hint. Both are passed through untouched, so a
-consumer that does not recognise them can fall back to a text input:
+### ปรับแต่งเพิ่มเติม
+
+`CustomParam` รับ kind อะไรก็ได้ ส่วน `Meta` พกสิ่งที่ UI ต้องใช้ — widget, กลุ่ม,
+ลำดับการแสดงผล ทั้งสองอย่างถูกส่งต่อไปโดยไม่แตะ ฝั่งที่เอาไปใช้แล้วไม่รู้จัก
+จึง fallback เป็นช่องกรอกข้อความธรรมดาได้:
 
 ```go
 core.CustomParam("amount", "currency").
@@ -187,7 +210,7 @@ core.CustomParam("amount", "currency").
     Between(1, 1_000_000)
 ```
 
-`With` is the escape hatch for house conventions — wrap them once and reuse:
+`With` คือ escape hatch สำหรับแบบแผนที่ใช้กันเองภายใน — ห่อไว้ครั้งเดียวแล้วใช้ซ้ำ:
 
 ```go
 func tenantParam() *core.ParamSpec {
@@ -196,11 +219,13 @@ func tenantParam() *core.ParamSpec {
 }
 ```
 
-### Letting the type describe itself
+<a id="letting-the-type-describe-itself"></a>
 
-A parameter type may implement `core.IParamsDescriber` instead. It is the only
-way to build a schema from **runtime state** — allowed values loaded from the
-database, a feature flag — and it keeps the description next to the struct:
+### ให้ type อธิบายตัวเอง
+
+type ของ parameter จะ implement `core.IParamsDescriber` แทนก็ได้ เป็นวิธีเดียว
+ที่สร้าง schema จาก **สถานะตอน runtime** ได้ — เช่น ค่าที่อนุญาตซึ่งโหลดจาก database
+หรือ feature flag — และทำให้คำอธิบายอยู่ติดกับ struct:
 
 ```go
 func (PayoutParams) ParamSchema() []core.ParamField {
@@ -211,8 +236,8 @@ func (PayoutParams) ParamSchema() []core.ParamField {
 }
 ```
 
-`JobDef.Params` wins when both are given. Whichever way the schema arrives, the
-name check below applies.
+ถ้ามีทั้งสองอย่าง `JobDef.Params` ชนะ และไม่ว่า schema จะมาทางไหน
+ก็ต้องผ่านการตรวจชื่อด้านล่างเหมือนกัน
 
 ```go
 runner.Registry().Info()            // every job + its schedule, limits and params
@@ -239,37 +264,34 @@ runner.Registry().Params("report")  // just one job's parameters
 }
 ```
 
-**Kinds**: `string`, `int`, `number`, `bool`, `date`, `time`, `datetime`, `enum`,
-`array` (with `items`), `object` (with `fields`), `any`.
+**Kind ที่มี**: `string`, `int`, `number`, `bool`, `date`, `time`, `datetime`, `enum`,
+`array` (มี `items`), `object` (มี `fields`), `any`
 
-A declared name that the parameter struct does not have is **rejected at
-registration**:
+ชื่อที่ประกาศไว้แต่ไม่มีใน struct ของ parameter จะ **ถูกปฏิเสธตั้งแต่ตอนลงทะเบียน**:
 
 ```
 job sales-report declares parameters that its type does not have: statuss
 ```
 
-That is the trade for keeping the schema out of the struct: it can drift, so the
-drift is caught at startup rather than becoming a form field the job silently
-ignores. (Free-form parameter types — a `map[string]any` — have nothing to check
-against, so their declared schema is taken as written.)
+นี่คือราคาของการเก็บ schema ไว้นอก struct: มันคลาดกันได้ จึงต้องจับให้ได้ตั้งแต่ startup
+ไม่ปล่อยให้กลายเป็นช่องในฟอร์มที่ job เมินเงียบๆ (parameter แบบอิสระ — `map[string]any` —
+ไม่มีอะไรให้เทียบ schema ที่ประกาศไว้จึงใช้ตามที่เขียนมา)
 
-Declare nothing and the job still lists its parameters, read off the type:
+ถ้าไม่ประกาศอะไรเลย job ก็ยังแสดงรายการ parameter ได้ โดยอ่านจาก type:
 
 ```go
 core.RegisterJob(reg, core.JobDef{Name: "quick-report"}, salesReport)
 // params: [{name: "date", kind: "string"}, {name: "limit", kind: "int"}, …]
 ```
 
-That is enough for a rough form, but only a declared schema knows that a string
-is a date, which values an enum allows, or what a field means. Derived
-automatically: `time.Time` → `datetime`, slices → `array`, nested structs →
-`object`, embedded structs flattened, `json:"-"` and unexported fields left out.
+แค่นั้นพอสำหรับฟอร์มคร่าวๆ แต่ schema ที่ประกาศเองเท่านั้นที่รู้ว่า string ตัวไหนเป็นวันที่,
+enum รับค่าอะไรได้บ้าง หรือ field หมายถึงอะไร สิ่งที่อ่านให้อัตโนมัติ: `time.Time` → `datetime`,
+slice → `array`, struct ซ้อน → `object`, struct ที่ embed ถูกคลี่ออกมาอยู่ชั้นเดียวกัน
+ส่วน `json:"-"` และ field ที่ unexported ถูกตัดทิ้ง
 
-> `Required()` is documentation for the caller — it does not validate anything;
-> `Valid` is still what enforces the rules. Keeping them separate is deliberate:
-> a job that is also scheduled must tolerate empty parameters (see the warning
-> above) even while the form marks them required for a human.
+> `Required()` ตรงนี้เป็นเอกสารให้ผู้เรียก — มันไม่ได้ validate อะไร
+> ตัวที่บังคับกฎยังเป็น `Valid` จงใจแยกสองอย่างนี้ออกจากกัน: job ที่ตั้งเวลาไว้ด้วย
+> ต้องรับ parameter ว่างได้ (ดูคำเตือนด้านบน) แม้ฟอร์มจะบอกคนกรอกว่าเป็นช่องที่ต้องกรอก
 
 ## สิ่งที่ handler ได้
 
@@ -297,6 +319,29 @@ func handler(c core.ICronjobContext) error {
     return nil
 }
 ```
+
+`c.IsStopping()` คือ `c.Err() != nil` ตรงๆ เมื่อมันเป็นจริง `c.Err()` จึง**ไม่มีวันเป็น `nil`** และคืนได้เลย:
+`context.Canceled` เมื่อถูก cancel หรือกำลัง shutdown (run จบเป็น `canceled` หรือกลับเข้าคิว) และ
+`context.DeadlineExceeded` เมื่อครบ `Timeout` (นับเป็น fail และ retry ได้)
+
+loop ที่ใช้ `FindInBatches` หยุดด้วยวิธีเดียวกัน error ที่ callback คืนจะหยุดการอ่านและออกมาจาก `FindInBatches`:
+
+```go
+var batch []models.Order
+return repository.New[models.Order](c).Where("exported_at IS NULL").Order("id").
+    FindInBatches(&batch, 500, func(tx *gorm.DB, n int) error {
+        if c.IsStopping() {
+            return c.Err()
+        }
+        return export(c, batch)
+    })
+```
+
+| callback คืน | `FindInBatches` คืน |
+|---|---|
+| `IError` | ตัวเดิม |
+| `context.Canceled` | 499 `REQUEST_CANCELED` ที่ยัง `errors.Is(err, context.Canceled)` runner จึงรู้ว่าถูกสั่งหยุด ไม่ใช่ fail |
+| error อื่น | 500 `DATABASE_ERROR` ที่มี error นั้นเป็นสาเหตุ ห่อเป็น `IError` ของเราก่อนถ้ามันไม่ได้มาจาก database |
 
 `Trigger()` มีประโยชน์กว่าที่คิด: job ที่ทำงานหนักตอนถูกยิงตามเวลา แต่ควรทำแบบเบาๆ
 ตอนคนกดเอง แยกได้ที่นี่โดยไม่ต้องมีสอง job

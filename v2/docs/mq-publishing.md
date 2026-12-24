@@ -11,7 +11,9 @@ err = core.PublishAs(ctx.MQ(), "orders", "order.created", order)
 ค่า default ของหนึ่ง publish: **persistent**, `application/json`, ประทับเวลาให้,
 รอ confirm จาก broker
 
-## `err == nil` แปลว่าอะไร {#err-nil}
+<a id="err-nil"></a>
+
+## `err == nil` แปลว่าอะไร
 
 `Publish` เปิด **publisher confirms** ไว้ และรอ ack จาก broker ก่อนคืนค่า — `nil` จึงแปลว่า
 **broker รับผิดชอบ message นั้นแล้ว** ไม่ใช่แค่ "ส่งออกจาก process ไปแล้ว" นั่นคือความต่าง
@@ -106,9 +108,11 @@ consumer) — ไม่งั้นจะได้ error ที่ไม่ม�
 | struct / map / slice / ตัวเลข | JSON | `application/json` |
 | `[]byte` | ตามนั้นไม่แตะ | `application/octet-stream` |
 
-⚠️ **กับดัก:** ส่ง `[]byte` ที่เป็น JSON อยู่แล้ว (เช่น `d.Body` ที่ republish ต่อ) จะได้
+::: warning
+**กับดัก:** ส่ง `[]byte` ที่เป็น JSON อยู่แล้ว (เช่น `d.Body` ที่ republish ต่อ) จะได้
 content type เป็น `application/octet-stream` เพราะแพ็กเกจนี้ไม่ยืนยันแทนคุณว่าไบต์ชุดนั้น
 คือ JSON ระบุเองถ้ามันสำคัญ:
+:::
 
 ```go
 ctx.MQ().PublishWith("orders.retry", d.RoutingKey, d.Body, core.PublishOptions{
@@ -162,7 +166,9 @@ if err := ctx.MQ().Publish("orders", "order.created", order); err != nil {
 order ใหม่ ถ้าช่องนี้รับไม่ได้ ให้เขียน message ลง database ใน transaction เดียวกันแล้วส่ง
 ทีหลัง — [transactional outbox](./mq-patterns.md#transactional-outbox)
 
-## Publish จำนวนมาก {#publish-bulk}
+<a id="publish-bulk"></a>
+
+## Publish จำนวนมาก
 
 `Publish` แต่ละครั้ง **รอ confirm** ดังนั้น loop 50,000 ครั้งคือ 50,000 round trip เรียงกัน
 

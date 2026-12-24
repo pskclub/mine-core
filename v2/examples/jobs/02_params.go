@@ -118,7 +118,9 @@ func payoutRun(c core.ICronjobContext, p PayoutParams) error {
 // query through the same connections an HTTP handler would use.
 func (p *ReportParams) Valid(ctx core.IContext) core.IError {
 	v := valid.New(ctx)
-	v.Str("date", p.Date).Required().Date("2006-01-02")
+	// not Required: sales-report also runs on a schedule, and a scheduled tick
+	// sends no parameters. The handler falls back to yesterday.
+	v.Str("date", p.Date).Date("2006-01-02")
 	v.Str("email", p.Email).Email().Exists("users", "email")
 	v.Int("limit", p.Limit).Between(1, 1000)
 	v.Arr("emails", p.Emails).Max(20)
@@ -171,7 +173,8 @@ func triggerReport(ctx context.Context, runner *core.JobRunner, userID, date str
 		&ReportParams{Date: utils.ToPointer(date), Force: true},
 		core.TriggerOptions{
 			By: userID,
-			// one run per day, however many times the button is clicked
+			// a second click gets the run that is still queued or running; once
+			// that one has finished, the same key starts a new run
 			IdemKey: "sales-report:" + date,
 		})
 }
@@ -193,7 +196,7 @@ func triggerReportAndWait(ctx context.Context, runner *core.JobRunner, date stri
 //	  "code": "INVALID_PARAMS",
 //	  "fields": {
 //	    "date":  {"code": "INVALID_DATE",  "message": "The date field must be a valid date"},
-//	    "email": {"code": "NOT_EXISTS",    "message": "The email field does not exist"}
+//	    "email": {"code": "NOT_EXISTS",    "message": "The email field's value does not exist"}
 //	  }
 //	}
 func invalidParams(ctx context.Context, runner *core.JobRunner) {

@@ -202,7 +202,7 @@ apidocs.Mount(srv, apidocs.Options{
 })
 ```
 
-รหัสของ `apidocs` แยกจากของ [devtools](/v2/devtools) โดยตั้งใจ — คนที่ควรอ่าน
+รหัสของ `apidocs` แยกจากของ [devtools](./devtools.md) โดยตั้งใจ — คนที่ควรอ่าน
 เอกสาร API กับคนที่ควรอ่าน config ของ process เป็นคนละกลุ่ม รหัสเดียวกันจะทำให้
 เป็นกลุ่มเดียวกัน
 
@@ -224,7 +224,7 @@ apidocs.Mount(srv, apidocs.Options{
 
 ## เรื่อง CDN
 
-ตัว page โหลด Scalar bundle จาก CDN — ต่างจาก [devtools](/v2/devtools) ที่ฝัง UI
+ตัว page โหลด Scalar bundle จาก CDN — ต่างจาก [devtools](./devtools.md) ที่ฝัง UI
 ไว้ในไฟล์เดียวทั้งหมด เพราะ bundle ของ Scalar เป็น JS หลายเมกะไบต์ที่ build ด้วย
 node ซึ่งเอาเข้ามาใน Go library ไม่ได้โดยไม่ทำให้ทุกคนต้องมี toolchain ของ node
 
@@ -255,7 +255,7 @@ curl -u apidocs:s3cret https://api-staging.example.com/_docs/openapi > openapi.j
 
 | | ตอบคำถาม | ใครใช้ |
 |---|---|---|
-| [devtools](/v2/devtools) `/_dev` | process นี้ต่ออะไรอยู่ / route ไหนมีใครถือ / job รันไปถึงไหน | dev, on-call |
+| [devtools](./devtools.md) `/_dev` | process นี้ต่ออะไรอยู่ / route ไหนมีใครถือ / job รันไปถึงไหน | dev, on-call |
 | `apidocs` `/_docs` | API รับอะไร ตอบอะไร และยิงดูเลยได้ไหม | dev, SA, ทีมที่มาเชื่อมต่อ |
 
 ```go

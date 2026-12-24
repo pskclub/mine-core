@@ -135,9 +135,11 @@ if errors.Is(err, sql.ErrConnDone) || errors.Is(err, context.DeadlineExceeded) {
 return err                     // dead-letter, มีคนไปดู
 ```
 
-⚠️ **`Requeue` ไม่มีตัวนับและไม่มี backoff** — มันคือ "ส่งกลับมาใหม่เดี๋ยวนี้" ถ้าปัญหา
+::: warning
+**`Requeue` ไม่มีตัวนับและไม่มี backoff** — มันคือ "ส่งกลับมาใหม่เดี๋ยวนี้" ถ้าปัญหา
 ยังไม่หายภายในเสี้ยววินาที มันจะวนเป็นสิบครั้งต่อวินาที ต้องการ retry ที่มีระยะห่างจริงๆ
 ให้ใช้ [delay queue](./mq-patterns.md#retry-backoff)
+:::
 
 ตารางตัดสินใจแบบสั้น:
 
@@ -243,9 +245,9 @@ message ที่กำลังทำอยู่ตอน connection หลุ
 4. ถึง deadline แล้วปิดทับ — message ที่ยังไม่ ack กลับไปหา broker แทนที่จะถ่วง
    shutdown ไว้
 
-deadline มาจาก `WithDrainTimeout` ของ Runner (หรือ context ที่ส่งให้ `Stop`) ตั้งให้
-**ต่ำกว่า** `terminationGracePeriodSeconds` ของ Kubernetes ไม่งั้น process ถูกฆ่ากลางคัน
-และลำดับทั้งหมดนี้ก็ไม่เคยได้เกิด
+deadline มาจาก `WithDrainTimeout` ของ Runner (หรือ context ที่ส่งให้ `Stop`) เวลาปิดทั้งหมดของ process
+ต้อง**ต่ำกว่า** `terminationGracePeriodSeconds` ของ Kubernetes ([คิดยังไง](./runner.md#options)) ไม่งั้น process
+ถูกฆ่ากลางคันและลำดับทั้งหมดนี้ก็ไม่เคยได้เกิด
 
 จะหยุดเองก็ได้ (rolling deploy ที่อยากหยุดรับงานก่อน แต่ยังเสิร์ฟ HTTP ต่อ):
 

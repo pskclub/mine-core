@@ -1,6 +1,10 @@
 package valid
 
-import "reflect"
+import (
+	"reflect"
+	"slices"
+	"strings"
+)
 
 // BoolField chains bool rules.
 type BoolField struct {
@@ -124,6 +128,51 @@ func (f *ArrayField) Max(n int) *ArrayField {
 	l, ok := f.length()
 	if !ok || l > n {
 		return f.fail("INVALID_ARRAY_SIZE_MAX", map[string]any{"max": n})
+	}
+	return f
+}
+
+// In requires every element to be one of options — the list form of a string
+// field's In, for a multi-select:
+//
+//	v.Arr("scope", r.Scope).Required().In("openid", "profile", "email")
+//
+// An element that is not a string fails it too. An empty list passes: that it
+// may not be empty is Required's or Min's to say.
+func (f *ArrayField) In(options ...string) *ArrayField {
+	f.msgArmed = false
+	if f.failed || f.value == nil {
+		return f
+	}
+	data := map[string]any{"options": strings.Join(options, ", ")}
+	rv := reflect.ValueOf(f.value)
+	if rv.Kind() != reflect.Slice && rv.Kind() != reflect.Array {
+		return f.fail("INVALID_VALUE_NOT_IN_LIST", data)
+	}
+	for i := 0; i < rv.Len(); i++ {
+		el := rv.Index(i)
+		for el.Kind() == reflect.Pointer || el.Kind() == reflect.Interface {
+			if el.IsNil() {
+				return f.fail("INVALID_VALUE_NOT_IN_LIST", data)
+			}
+			el = el.Elem()
+		}
+		if el.Kind() != reflect.String || !slices.Contains(options, el.String()) {
+			return f.fail("INVALID_VALUE_NOT_IN_LIST", data)
+		}
+	}
+	return f
+}
+
+// Custom records code when ok is false, unless the field already failed or is
+// absent — the list form of a string field's Custom.
+func (f *ArrayField) Custom(code string, ok bool) *ArrayField {
+	f.msgArmed = false
+	if f.failed || f.value == nil {
+		return f
+	}
+	if !ok {
+		return f.fail(code, nil)
 	}
 	return f
 }

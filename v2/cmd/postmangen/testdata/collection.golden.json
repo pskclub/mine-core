@@ -159,7 +159,7 @@
             ],
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"body\": \"string\",\n  \"pinned\": true,\n  \"title\": \"Sample title\"\n}"
+              "raw": "{\n  \"body\": \"string\",\n  \"folder\": {\n    \"name\": \"Sample name\"\n  },\n  \"pinned\": true,\n  \"title\": \"Sample title\"\n}"
             },
             "url": {
               "raw": "{{baseUrl}}/notes",
@@ -190,7 +190,7 @@
                 ],
                 "body": {
                   "mode": "raw",
-                  "raw": "{\n  \"body\": \"string\",\n  \"pinned\": true,\n  \"title\": \"Sample title\"\n}"
+                  "raw": "{\n  \"body\": \"string\",\n  \"folder\": {\n    \"name\": \"Sample name\"\n  },\n  \"pinned\": true,\n  \"title\": \"Sample title\"\n}"
                 },
                 "url": {
                   "raw": "{{baseUrl}}/notes",
@@ -232,7 +232,7 @@
                 ],
                 "body": {
                   "mode": "raw",
-                  "raw": "{\n  \"body\": \"string\",\n  \"pinned\": true,\n  \"title\": \"Sample title\"\n}"
+                  "raw": "{\n  \"body\": \"string\",\n  \"folder\": {\n    \"name\": \"Sample name\"\n  },\n  \"pinned\": true,\n  \"title\": \"Sample title\"\n}"
                 },
                 "url": {
                   "raw": "{{baseUrl}}/notes",
@@ -274,7 +274,7 @@
                 ],
                 "body": {
                   "mode": "raw",
-                  "raw": "{\n  \"body\": \"string\",\n  \"pinned\": true,\n  \"title\": \"Sample title\"\n}"
+                  "raw": "{\n  \"body\": \"string\",\n  \"folder\": {\n    \"name\": \"Sample name\"\n  },\n  \"pinned\": true,\n  \"title\": \"Sample title\"\n}"
                 },
                 "url": {
                   "raw": "{{baseUrl}}/notes",

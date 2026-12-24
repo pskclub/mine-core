@@ -220,7 +220,9 @@ func (s Service) Triage(ctx core.IContext, text string) (string, core.IError) {
 }
 ```
 
-⚠️ `WithContext(ctx)` สำคัญ — ไม่งั้น generation ไม่ผูกกับ deadline ของ request และจะไม่ถูกยกเลิกเมื่อ client หลุด
+::: warning
+`WithContext(ctx)` สำคัญ — ไม่งั้น generation ไม่ผูกกับ deadline ของ request และจะไม่ถูกยกเลิกเมื่อ client หลุด
+:::
 
 ### เปลี่ยน model รายคำขอด้วย `req.Model`
 
@@ -333,7 +335,7 @@ web search, code execution, computer use, provider-defined tools (X search, file
 
 `Unwrap()` เป็นจุดเดียวที่ผูกกับ goai — โค้ดอื่นทั้งหมดคุยผ่าน `core.ILLM` ถ้าวันหนึ่งต้องเปลี่ยน engine (goai เป็น pre-1.0 และปล่อย release ทุกไม่กี่วัน) จะแก้แค่ `v2/llm/goai/` และ conformance suite จะบอกทันทีว่าอะไรเพี้ยน
 
-นั่นคือเหตุผลทั้งหมดที่ interface นี้มีอยู่ — รายละเอียดใน [design doc](https://github.com/pskclub/mine-core/blob/master/design/v2/17-ai.md)
+นั่นคือเหตุผลทั้งหมดที่ interface นี้มีอยู่
 
 ---
 

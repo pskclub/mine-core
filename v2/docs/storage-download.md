@@ -13,15 +13,16 @@ io.Copy(dst, body)
 data, err := ctx.Storage().GetBytes("small.json")  // whole object in memory
 ```
 
-`Get` returns an `io.ReadCloser`. **Close it** — an unclosed body holds an HTTP
-connection from the SDK's pool, and a handler that leaks one per request runs out
-of connections rather than out of memory, which is a much more confusing outage.
+`Get` คืน `io.ReadCloser` **ต้องปิดด้วย** body ที่ไม่ปิดจะยึด HTTP connection จาก pool ของ SDK ไว้
+handler ที่ leak request ละหนึ่งตัวจะทำให้ connection หมด ไม่ใช่ memory หมด
+ซึ่งเป็นอาการล่มที่งงกว่ากันมาก
 
-`GetBytes` is for small objects only. It is exactly `Get` plus `io.ReadAll`, and
-the size limit is however much memory you are willing to spend per concurrent
-caller.
+`GetBytes` ใช้กับ object เล็กๆ เท่านั้น มันก็คือ `Get` บวก `io.ReadAll` ขนาดที่รับได้จึงขึ้นกับว่า
+ยอมให้ caller แต่ละรายที่เรียกเข้ามาพร้อมกันใช้ memory เท่าไหร่
 
-### Serving an object through the service
+<a id="serving-an-object-through-the-service"></a>
+
+### ส่ง object ผ่าน service
 
 ```go
 func Download(c core.IHTTPContext) error {
@@ -44,10 +45,9 @@ func Download(c core.IHTTPContext) error {
 }
 ```
 
-Do this when access has to be **checked** — a private document, a per-user file.
-Otherwise prefer a [presigned link](./storage-presign.md): proxying moves every
-byte through your service, and one large download holds a request slot for its
-whole duration.
+ใช้วิธีนี้เมื่อต้อง**ตรวจ**สิทธิ์ เช่น เอกสารส่วนตัวหรือไฟล์ของผู้ใช้แต่ละคน นอกนั้นใช้
+[presigned link](./storage-presign.md) ดีกว่า เพราะการ proxy ทำให้ทุก byte วิ่งผ่าน service
+และดาวน์โหลดไฟล์ใหญ่ครั้งเดียวก็ยึดที่ของ request หนึ่งตัวไว้จนกว่าจะเสร็จ
 
 ## Metadata
 
@@ -66,20 +66,19 @@ type StorageObject struct {
 }
 ```
 
-`Stat` transfers no object body, so it is the cheap way to answer "how big is
-it", "when did it change", "what did we store alongside it".
+`Stat` ไม่ดึง body ของ object เลย จึงเป็นวิธีที่ถูกสำหรับตอบว่า "ใหญ่แค่ไหน"
+"เปลี่ยนเมื่อไหร่" "เก็บอะไรไว้คู่กับมันบ้าง"
 
 ```go
 ok, err := ctx.Storage().Exists("avatars/u1.png")   // absence is not an error
 ```
 
-`Exists` is `Stat` with the not-found case folded into `false`. Use it for a
-check; use `Stat` when you want the answer *and* the metadata, so you do not pay
-for two round trips.
+`Exists` คือ `Stat` ที่แปลงกรณีไม่พบเป็น `false` ถ้าแค่เช็คให้ใช้ตัวนี้
+ถ้าอยากได้ทั้งคำตอบ*และ* metadata ให้ใช้ `Stat` จะได้ไม่ต้องเสียสอง round trip
 
-> An `Exists` before a `Get` is two round trips to answer one question, and
-> the object can disappear between them. Just `Get` and handle
-> `ErrObjectNotFound`.
+> เรียก `Exists` ก่อน `Get` คือเสียสอง round trip เพื่อตอบคำถามเดียว
+> แถม object อาจหายไประหว่างนั้นได้ ให้ `Get` ไปเลยแล้วจัดการ
+> `ErrObjectNotFound`
 
 ## Listing
 
@@ -88,12 +87,11 @@ objects, err := ctx.Storage().List("users/1/")
 objects, err = ctx.Storage().List("users/", core.StorageListOptions{Limit: 100})
 ```
 
-`List` follows pagination for you. Without a `Limit` it returns **every** object
-under the prefix, which for a large bucket is many round trips and a large slice
-— pass one unless the prefix is known to be small.
+`List` ไล่ pagination ให้เอง ถ้าไม่ใส่ `Limit` จะได้ object **ทุกตัว** ใต้ prefix
+ซึ่งถ้า bucket ใหญ่ก็คือหลาย round trip กับ slice ก้อนใหญ่ ใส่ไว้เสมอ เว้นแต่รู้แน่ว่า prefix นั้นเล็ก
 
-Keys come back **without** the storage prefix, the same names they were written
-under, so a listing can be fed straight back into `Get` or `Delete`.
+key ที่ได้กลับมา**ไม่มี** prefix ของ storage เป็นชื่อเดียวกับตอนที่เขียน
+เอาผลจากการ list ไปใส่ `Get` หรือ `Delete` ต่อได้เลย
 
 ```go
 tenant := ctx.Storage().WithPrefix("tenants/" + id)
@@ -102,39 +100,40 @@ for _, obj := range mustList(tenant.List("exports/")) {
 }
 ```
 
-### Listing is not a database index
+<a id="listing-is-not-a-database-index"></a>
 
-S3 lists keys in lexicographic order. There is no "sort by date", no "the ten
-largest", no filtering beyond the prefix — anything else means listing everything
-and sorting in memory.
+### List ไม่ใช่ index ของ database
 
-When you need to query the objects, keep a row per object:
+S3 list key ตามลำดับตัวอักษร ไม่มี "เรียงตามวันที่" ไม่มี "สิบไฟล์ที่ใหญ่ที่สุด"
+และ filter ได้แค่ prefix อยากได้อย่างอื่นต้อง list ทั้งหมดแล้วมา sort ใน memory
 
-| Question | Ask |
+ถ้าต้อง query object ให้เก็บ row ไว้หนึ่งแถวต่อหนึ่ง object:
+
+| คำถาม | ถามที่ไหน |
 |---|---|
-| "the files in this folder" | `List` |
-| "this user's five most recent uploads" | the database |
-| "everything larger than 10MB" | the database |
-| "does this key exist" | `Exists` |
+| "ไฟล์ใน folder นี้" | `List` |
+| "upload ล่าสุดห้าไฟล์ของผู้ใช้คนนี้" | database |
+| "ทุกไฟล์ที่ใหญ่กว่า 10MB" | database |
+| "มี key นี้ไหม" | `Exists` |
 
-The design that stays healthy: the database is the index, storage holds the
-bytes, and the key is the join. A service that treats `List` as a query gets
-slower every month whether or not anybody changed it.
+design ที่อยู่ได้ยาวคือ database เป็น index, storage เก็บ byte และ key เป็นตัว join
+service ที่ใช้ `List` แทน query จะช้าลงทุกเดือน ไม่ว่าจะมีใครแก้โค้ดหรือเปล่า
 
-## Copying and moving
+<a id="copying-and-moving"></a>
+
+## Copy และ move
 
 ```go
 err := ctx.Storage().Copy("tmp/upload.png", "avatars/u1.png")   // server-side
 err = ctx.Storage().Move("tmp/upload.png", "avatars/u1.png")    // copy + delete
 ```
 
-`Copy` happens **inside S3** — the bytes never travel to your service, so copying
-a 2GB object costs one API call rather than 2GB of transfer in each direction.
+`Copy` เกิดขึ้น**ข้างใน S3** byte ไม่เคยเดินทางมาถึง service การ copy object ขนาด 2GB
+จึงเสียแค่ API call เดียว ไม่ใช่รับส่งข้อมูลขาละ 2GB
 
-`Move` is a copy followed by a delete, because S3 has no rename. Which means it
-is not atomic: a failure between the two leaves both keys. For the promote-a-
-temporary-upload pattern, that failure mode is harmless — the temporary key is
-swept by a lifecycle rule.
+`Move` คือ copy แล้วตามด้วย delete เพราะ S3 ไม่มีการ rename มันจึงไม่ atomic
+ถ้า fail ระหว่างสองขั้นนี้ key จะเหลืออยู่ทั้งคู่ สำหรับ pattern ที่ย้าย upload ชั่วคราวไปไว้ที่จริง
+การ fail แบบนี้ไม่มีผลเสีย เพราะ lifecycle rule จะกวาด key ชั่วคราวให้
 
 ## Deleting
 
@@ -143,30 +142,32 @@ err := ctx.Storage().Delete("a.png", "b.png")          // batched, 1000 per call
 n, err := ctx.Storage().DeleteByPrefix("users/1/")     // a whole "folder"
 ```
 
-`Delete` takes any number of keys and batches them into calls of 1000, which is
-S3's limit. Absent keys are not an error — deleting something twice is fine, and
-that makes cleanup code idempotent for free.
+`Delete` รับ key กี่ตัวก็ได้ แล้วแบ่งเป็น call ละ 1000 ตัว ซึ่งเป็นเพดานของ S3
+key ที่ไม่มีอยู่ไม่ถือเป็น error ลบซ้ำได้ไม่มีปัญหา โค้ดเก็บกวาดจึง idempotent โดยไม่ต้องทำอะไรเพิ่ม
 
-`DeleteByPrefix` lists and then deletes, so it is *O(objects)*: a prefix holding
-a hundred thousand objects is a hundred round trips. Fine for a user action
-("delete this tenant"); wrong for a routine sweep, which belongs in a
-[bucket lifecycle rule](./storage-setup.md#lifecycle-rules-belong-on-the-bucket).
+`DeleteByPrefix` จะ list ก่อนแล้วค่อยลบ จึงเป็น *O(objects)*: prefix ที่มีหนึ่งแสน object คือหนึ่งร้อย
+round trip ใช้กับสิ่งที่ผู้ใช้สั่งได้ ("ลบ tenant นี้") แต่ไม่เหมาะกับการเก็บกวาดประจำ
+ซึ่งควรเป็นหน้าที่ของ
+[bucket lifecycle rule](./storage-setup.md#lifecycle-rules-belong-on-the-bucket)
 
-> `DeleteByPrefix("")` on a handle with no prefix deletes the **whole bucket's
-> contents**. There is no confirmation and no undo unless the bucket has
-> versioning. Build the prefix explicitly, and never from user input.
+> `DeleteByPrefix("")` บน handle ที่ไม่มี prefix จะลบ **ของใน bucket ทั้งหมด**
+> ไม่มีการถามยืนยัน และกู้คืนไม่ได้ เว้นแต่ bucket เปิด versioning ไว้
+> ให้สร้าง prefix ตรงๆ และอย่าสร้างจาก input ของผู้ใช้เด็ดขาด
 
-### Deleting is forever
+<a id="deleting-is-forever"></a>
 
-Unless the bucket has versioning or object lock, a delete is permanent — there is
-no recycle bin. For anything a user can trigger, a soft delete is usually the
-right shape: mark the row deleted, and let a lifecycle rule remove the object
-after a grace period.
+### ลบแล้วลบเลย
 
-## Streaming between two stores
+ถ้า bucket ไม่มี versioning หรือ object lock การลบคือถาวร ไม่มีถังขยะให้กู้
+อะไรที่ผู้ใช้สั่งลบเองได้ ปกติควรทำเป็น soft delete: mark ที่ row ว่าลบแล้ว
+แล้วให้ lifecycle rule ลบ object ทีหลังเมื่อพ้นช่วงผ่อนผัน
 
-Reading and writing both stream, so moving an object between buckets or backends
-needs no temporary file and no full buffer:
+<a id="streaming-between-two-stores"></a>
+
+## Stream ระหว่างสอง store
+
+ทั้งการอ่านและการเขียนเป็น stream การย้าย object ข้าม bucket หรือข้าม backend
+จึงไม่ต้องมีไฟล์ชั่วคราวและไม่ต้อง buffer ทั้งก้อน:
 
 ```go
 body, err := src.Get(key)
@@ -185,4 +186,4 @@ return dst.Put(key, body, core.StoragePutOptions{
 })
 ```
 
-Within one bucket, use `Copy` instead — it does not move the bytes at all.
+ถ้าอยู่ใน bucket เดียวกัน ให้ใช้ `Copy` แทน เพราะไม่ต้องย้าย byte เลย

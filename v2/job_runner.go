@@ -36,6 +36,7 @@ type JobRunner struct {
 	// queueSharesStore is true when the queue's storage is the store itself.
 	queueSharesStore bool
 	slotBackoff      time.Duration
+	lostRunGrace     time.Duration
 	workerID         string
 
 	mu       sync.Mutex
@@ -119,15 +120,16 @@ func WithWorkerID(id string) JobRunnerOption { return func(r *JobRunner) { r.wor
 func NewJobRunner(app *App, reg *JobRegistry, opts ...JobRunnerOption) *JobRunner {
 	r := &JobRunner{
 		app: app, reg: reg,
-		hub:         newLogHub(),
-		workers:     4,
-		queues:      []string{DefaultQueue},
-		queueLimits: map[string]int{},
-		logPolicy:   LogOff,
-		slotBackoff: DefaultSlotBackoff,
-		workerID:    uuid.NewString()[:8],
-		inflight:    map[string]context.CancelFunc{},
-		stopCh:      make(chan struct{}),
+		hub:          newLogHub(),
+		workers:      4,
+		queues:       []string{DefaultQueue},
+		queueLimits:  map[string]int{},
+		logPolicy:    LogOff,
+		slotBackoff:  DefaultSlotBackoff,
+		lostRunGrace: DefaultLostRunGrace,
+		workerID:     uuid.NewString()[:8],
+		inflight:     map[string]context.CancelFunc{},
+		stopCh:       make(chan struct{}),
 	}
 	for _, o := range opts {
 		o(r)
@@ -264,6 +266,8 @@ func (r *JobRunner) Start() {
 		r.wg.Add(1)
 		go r.worker()
 	}
+	r.wg.Add(1)
+	go r.watchLostRuns()
 	r.app.Log().Info("job runner started", "workers", r.workers, "queues", r.queues)
 
 	// With a scheduler attached the list waits for it: a job's next run only

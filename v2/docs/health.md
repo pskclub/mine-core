@@ -68,7 +68,8 @@ core.RegisterHealthRoutes(e, core.HealthOptions{
         Name:     "partner-api",
         Critical: false,
         Check: func(ctx context.Context) error {
-            _, err := core.Requester(ctx).Send(req, http.MethodGet, healthURL)
+            r := core.Requester(ctx)        // ผูก ctx ของ probe จึงหยุดตาม Timeout
+            _, err := r.Send(r.R(), http.MethodGet, healthURL)
             return err
         },
     }},
@@ -98,6 +99,11 @@ host, user หรือ bucket ได้ และ probe route มักเป�
 
 **`Timeout`** สั้นโดยตั้งใจ (3 วินาที) — probe ที่ค้างคือ probe ที่ถูกฆ่า และ instance ที่
 database ใช้เวลาสิบวินาทีตอบ ก็ไม่ได้พร้อมอยู่ดีไม่ว่าผลจะออกมายังไง
+
+::: warning
+**`Timeout` หยุดได้เฉพาะ check ที่ใช้ `ctx`** มันแค่ยกเลิก context แล้วรอทุกตัวจบ check ที่ไม่สนใจ `ctx`
+(เช่น `net.Dial` เฉยๆ หรือ `time.Sleep`) ทำให้ `/readyz` ทั้งหน้าค้างตามมัน ส่ง `ctx` เข้าไปในทุก call ที่รอได้
+:::
 
 check ทุกตัวรันพร้อมกัน ถ้ารันเรียงกัน probe จะใช้เวลาเท่ากับผลรวมของทุกตัว แล้ว
 timeout ที่ควรจะป้องกันมันก็ต้องหลวมจนไม่มีประโยชน์ และ check ที่ panic ถูกจับไว้ —
@@ -133,8 +139,12 @@ livenessProbe:
 readinessProbe:
   httpGet: { path: /readyz, port: 8080 }
   periodSeconds: 5
+  timeoutSeconds: 4       # ต้องยาวกว่า HealthOptions.Timeout (default 3s)
   failureThreshold: 2
 ```
+
+`timeoutSeconds` ของ Kubernetes default คือ **1 วินาที** ถ้าไม่ตั้ง kubelet จะเลิกรอก่อนที่ `/readyz` จะตอบ
+dependency ที่ไม่ critical แค่ช้าก็ทำให้ pod ถูกถอดได้ แทนที่จะได้ `degraded`
 
 `readinessProbe` ควรถี่กว่าและอ่อนไหวกว่า: ถอดออกจาก rotation แล้วใส่กลับ ถูกกว่า
 restart มาก

@@ -1,9 +1,8 @@
 # Query logging
 
-Every command is logged the way SQL statements are, into the same stream and
-carrying the same `request_id` and trace as the request that issued it — the
-driver hands each event the operation's context, so a query line is findable from
-the request it belongs to.
+ทุก command ถูก log แบบเดียวกับ SQL statement ลง stream เดียวกัน และมี `request_id` กับ trace
+เดียวกับ request ที่สั่งมัน เพราะ driver ส่ง context ของ operation มากับทุก event
+จาก request หนึ่งจึงหาบรรทัด query ของมันเจอ
 
 ```json
 {"level":"DEBUG","msg":"mongo command","command":"find","collection":"users",
@@ -13,23 +12,23 @@ the request it belongs to.
 {"level":"ERROR","msg":"mongo command failed","command":"insert",...,"err":"E11000 duplicate key error"}
 ```
 
-## How much is logged
+<a id="how-much-is-logged"></a>
 
-`LOG_LEVEL` sets the baseline and `DB_MONGO_LOG_LEVEL` overrides it
-independently — the same pair as `DB_LOG_LEVEL` for SQL, for the same reason:
-turning the application up to debug to read one flow should not bury it under
-every query the driver makes.
+## Log มากแค่ไหน
 
-| Level | What is logged |
+`LOG_LEVEL` กำหนดระดับพื้นฐาน และ `DB_MONGO_LOG_LEVEL` override แยกต่างหากได้
+เป็นคู่แบบเดียวกับ `DB_LOG_LEVEL` ของ SQL ด้วยเหตุผลเดียวกัน: การปรับทั้ง application เป็น debug
+เพื่อไล่ดู flow เดียว ไม่ควรทำให้ flow นั้นจมอยู่ใต้ทุก query ที่ driver ยิง
+
+| ระดับ | log อะไร |
 |---|---|
-| `silent` | nothing (no monitor is installed at all) |
-| `error` | failed commands |
-| `warn` | failures and commands slower than the threshold — **the default** |
-| `info` / `debug` | every command, at debug |
+| `silent` | ไม่ log อะไรเลย (ไม่ติดตั้ง monitor ด้วยซ้ำ) |
+| `error` | command ที่ fail |
+| `warn` | command ที่ fail และ command ที่ช้ากว่า threshold — **ค่า default** |
+| `info` / `debug` | ทุก command ที่ระดับ debug |
 
-The same setting gates the pool and topology lines below: `silent` installs no
-monitors at all, `error` keeps only the failed connection checkout, and `warn`
-adds the rest.
+ค่าเดียวกันนี้คุมบรรทัดของ pool และ topology ข้างล่างด้วย: `silent` ไม่ติดตั้ง monitor เลย
+`error` เหลือแค่กรณีที่ checkout connection ไม่สำเร็จ และ `warn` เพิ่มที่เหลือเข้ามา
 
 ```sh
 # every Mongo command, without turning the whole service up to debug
@@ -42,13 +41,16 @@ APP_LOG_LEVEL=debug APP_DB_MONGO_LOG_LEVEL=warn
 APP_DB_MONGO_LOG_LEVEL=silent
 ```
 
-⚠️ `info` puts **filter values** in the log: emails, ids, tokens, anything in a
-`$match`. Do not leave it on in a production environment whose logs are retained.
+::: warning
+`info` ใส่**ค่าใน filter** ลง log ด้วย ทั้งอีเมล, id, token และทุกอย่างที่อยู่ใน
+`$match` อย่าเปิดทิ้งไว้ใน production ที่เก็บ log ไว้
+:::
 
-## Per connection, in Go
+<a id="per-connection-in-go"></a>
 
-Go options win over the environment, which is how a second connection is kept
-quieter than the main one:
+## ตั้งแยกแต่ละ connection ใน Go
+
+option ใน Go ชนะ environment จึงใช้ทำให้ connection ที่สองเงียบกว่าตัวหลักได้:
 
 ```go
 m, _ := core.NewMongoDB(env,
@@ -58,29 +60,31 @@ m, _ := core.NewMongoDB(env,
 )
 ```
 
-| Option | Default | Use it when |
+| Option | Default | ใช้เมื่อ |
 |---|---|---|
-| `WithMongoLogLevel` | `LOG_LEVEL` / `DB_MONGO_LOG_LEVEL` | one connection should be louder or quieter than the rest |
-| `WithMongoSlowQuery` | `200ms` | a workload where 200ms is normal (reports, batch imports), so the log is not full of "slow" commands that are not |
-| `WithMongoLogger` | the logger from config | sending Mongo traffic to its own stream |
+| `WithMongoLogLevel` | `LOG_LEVEL` / `DB_MONGO_LOG_LEVEL` | อยากให้ connection หนึ่ง log มากหรือน้อยกว่าตัวอื่น |
+| `WithMongoSlowQuery` | `200ms` | workload ที่ 200ms ถือว่าปกติ (report, batch import) log จะได้ไม่เต็มไปด้วย command ที่ "ช้า" ทั้งที่ไม่ได้ช้า |
+| `WithMongoLogger` | logger จาก config | อยากส่ง log ของ Mongo ไป stream ของตัวเอง |
 
-## What is left out
+<a id="what-is-left-out"></a>
 
-The driver's own housekeeping — `hello`, `ping`, `endSessions`, the
-authentication handshake — is excluded. A readiness probe alone would otherwise
-log every few seconds and bury what the service actually asked for.
+## อะไรที่ไม่ log
 
-A command document longer than **2KB** is truncated, so one large `insertMany`
-cannot push everything else out of a log viewer. When you need the whole thing,
-you need the profiler, not the log.
+งานภายในของ driver เอง ได้แก่ `hello`, `ping`, `endSessions` และ handshake ตอน authenticate
+ถูกตัดออก ไม่อย่างนั้นแค่ readiness probe ตัวเดียวก็ log ทุกไม่กี่วินาที
+จนกลบสิ่งที่ service สั่งจริงๆ
 
-## The pool and the topology
+command document ที่ยาวเกิน **2KB** จะถูกตัด `insertMany` ก้อนใหญ่ครั้งเดียว
+จึงดันบรรทัดอื่นหลุดจาก log viewer ไปหมดไม่ได้ ถ้าต้องการดูทั้งก้อน สิ่งที่ต้องใช้คือ profiler ไม่ใช่ log
 
-Two failures never appear in the command log, because no command is involved:
-the connection **pool running dry**, and the **primary moving**. Both are logged
-as well, and both are quiet enough to leave on in production — which is the
-point, since the moment to turn on debug logging is the moment nobody is there
-to do it.
+<a id="the-pool-and-the-topology"></a>
+
+## Pool และ topology
+
+มีความล้มเหลวสองแบบที่ไม่เคยโผล่ใน log ของ command เพราะไม่มี command เกี่ยวข้องเลย
+คือ connection **pool หมด** และ **primary ย้าย** ทั้งคู่ถูก log ไว้เหมือนกัน
+และเงียบพอที่จะเปิดทิ้งไว้ใน production ได้ ซึ่งเป็นความตั้งใจ
+เพราะจังหวะที่ควรเปิด debug log คือจังหวะที่ไม่มีใครอยู่เปิดให้
 
 ```json
 {"level":"ERROR","msg":"mongo connection checkout failed","address":"mongo-1:27017",
@@ -90,31 +94,30 @@ to do it.
 {"level":"WARN","msg":"mongo primary changed","from":"mongo-1:27017","to":"mongo-2:27017","replica_set":"rs0"}
 ```
 
-| Line | Means | Logged from |
+| บรรทัด | แปลว่า | เริ่ม log ที่ระดับ |
 |---|---|---|
-| `mongo connection checkout failed` | the pool is exhausted or the server is unreachable | `error` |
-| `mongo connection pool cleared` | the driver threw away every connection to a server it decided is unhealthy | `warn` |
-| `mongo server lost` / `mongo server changed` | a member became unreachable, or came back | `warn` |
-| `mongo primary lost` / `elected` / `changed` | the set has no primary, or a different one | `warn` |
+| `mongo connection checkout failed` | pool หมด หรือติดต่อ server ไม่ได้ | `error` |
+| `mongo connection pool cleared` | driver ทิ้งทุก connection ที่ต่อกับ server ที่มันตัดสินว่าไม่ปกติ | `warn` |
+| `mongo server lost` / `mongo server changed` | สมาชิกตัวหนึ่งติดต่อไม่ได้ หรือกลับมาแล้ว | `warn` |
+| `mongo primary lost` / `elected` / `changed` | replica set ไม่มี primary หรือเปลี่ยนตัว primary | `warn` |
 
-**`checkout failed` is the one to watch for.** When the pool is exhausted the
-time goes into *waiting for a connection*, not into running a command — so every
-query is slow while the slow-command log stays empty, and nothing else in the
-log explains it. It is also the line that says whether `MaxPoolSize` is the
-problem.
+**บรรทัดที่ต้องจับตาคือ `checkout failed`** เมื่อ pool หมด เวลาจะหายไปกับการ*รอ connection*
+ไม่ใช่การรัน command ทุก query จึงช้าทั้งที่ log ของ command ที่ช้าว่างเปล่า
+และไม่มีอะไรอื่นใน log อธิบายได้ บรรทัดนี้ยังเป็นตัวบอกด้วยว่าปัญหาอยู่ที่ `MaxPoolSize` หรือไม่
 
-Everything else the pool does — created, ready, checked out, checked in — is
-dropped. At a pair per operation it would bury the command log it is meant to
-complement. Heartbeats are dropped for the same reason: a node that is down
-fails one every few seconds, and the same line forever is not information. The
-description changing to `Unknown` says it once.
+อย่างอื่นที่ pool ทำ ทั้งสร้าง, พร้อมใช้, checkout, checkin ไม่ log เพราะแต่ละ operation
+มีหนึ่งคู่ จะกลบ log ของ command ที่มันควรช่วยเสริม heartbeat ก็ไม่ log ด้วยเหตุผลเดียวกัน:
+node ที่ล่มจะ fail heartbeat ทุกไม่กี่วินาที และบรรทัดเดิมซ้ำไปตลอดไม่ได้บอกอะไรเพิ่ม
+แค่สถานะเปลี่ยนเป็น `Unknown` ก็บอกครบในครั้งเดียวแล้ว
 
-These lines carry **no `request_id`**: the driver's pool and topology events
-have no context to take one from, unlike command events.
+บรรทัดพวกนี้**ไม่มี `request_id`** เพราะ event ของ pool และ topology จาก driver
+ไม่มี context ให้ดึงค่ามา ต่างจาก event ของ command
 
-## Something other than logging
+<a id="something-other-than-logging"></a>
 
-All three monitors are replaceable, which is the hook for tracing or metrics:
+## ถ้าไม่ได้อยากได้ log
+
+monitor ทั้งสามตัวเปลี่ยนได้ ใช้เป็นจุดต่อสำหรับ tracing หรือ metrics:
 
 ```go
 core.NewMongoDB(env,
@@ -124,17 +127,19 @@ core.NewMongoDB(env,
 )
 ```
 
-Replacing one removes its logging — a monitor is one object, and this one is
-yours. Compose the two yourself if you want both.
+เปลี่ยนตัวไหน log ของตัวนั้นก็หายไป เพราะ monitor หนึ่งตัวคือ object เดียว และตัวนี้เป็นของเราแล้ว
+ถ้าอยากได้ทั้งสองอย่างต้องประกอบเข้าด้วยกันเอง
 
-## When the log is not enough
+<a id="when-the-log-is-not-enough"></a>
 
-Slow-command lines tell you *which* command was slow, not *why*. For that:
+## เมื่อ log ไม่พอ
 
-- `explain` shows the plan a query actually used — see
-  [Indexes](./mongo-indexes.md#compound-indexes-and-order). A `COLLSCAN` means no
-  index was used.
-- `Comment` on an [aggregation](./mongo-aggregation.md#options) makes a
-  long-running pipeline identifiable in `db.currentOp()`.
-- Mongo's own profiler (`db.setProfilingLevel`) records what the driver never
-  sees, including work the server did after the response was sent.
+บรรทัด slow command บอกว่า command *ไหน* ช้า แต่ไม่บอกว่า*ทำไม* ถ้าอยากรู้สาเหตุ:
+
+- `explain` แสดง plan ที่ query ใช้จริง ดู
+  [Indexes](./mongo-indexes.md#compound-indexes-and-order) ถ้าเจอ `COLLSCAN`
+  แปลว่าไม่ได้ใช้ index
+- `Comment` บน [aggregation](./mongo-aggregation.md#options) ทำให้หา pipeline ที่รันนาน
+  เจอใน `db.currentOp()`
+- profiler ของ Mongo เอง (`db.setProfilingLevel`) บันทึกสิ่งที่ driver ไม่เคยเห็น
+  รวมถึงงานที่ server ทำหลังส่ง response ไปแล้ว

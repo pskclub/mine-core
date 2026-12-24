@@ -89,7 +89,7 @@ base := llm.New[Receipt](ctx).
     CacheSystem()
 
 for _, f := range files {
-    img, err := core.Storage(ctx).GetBytes(f.Key)
+    img, err := ctx.Storage().GetBytes(f.Key)
     if err != nil {
         return err
     }
@@ -115,7 +115,9 @@ core.LLMUser("สรุปสัญญาฉบับนี้").With(
 )
 ```
 
-⚠️ รองรับไม่เท่ากันมากกว่ารูปภาพเยอะ — บางเจ้าอ่าน PDF ได้เอง บางเจ้าปฏิเสธ ถ้า provider ปฏิเสธจะได้ `LLM_REQUEST_REJECTED` (4xx) ซึ่งบอกได้ว่าไม่ต้อง retry
+::: warning
+รองรับไม่เท่ากันมากกว่ารูปภาพเยอะ — บางเจ้าอ่าน PDF ได้เอง บางเจ้าปฏิเสธ ถ้า provider ปฏิเสธจะได้ `LLM_REQUEST_REJECTED` (4xx) ซึ่งบอกได้ว่าไม่ต้อง retry
+:::
 
 ทางที่ชัวร์กว่าถ้าต้องรองรับหลาย provider: แปลง PDF เป็นรูปทีละหน้าฝั่งเราแล้วส่งเป็น `LLMImage`
 
@@ -163,7 +165,7 @@ DEBUG llm call  provider=google model=gemini-2.5-flash prompt_chars=42
 
 ```go
 if !core.LLM(ctx).Capabilities().Vision {
-    return ctx.NewError(nil, errmsgs.AIVisionUnavailable)
+    return ctx.NewError(nil, emsgs.AIVisionUnavailable)
 }
 ```
 

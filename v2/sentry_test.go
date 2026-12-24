@@ -1377,8 +1377,8 @@ func TestSentry_sqlInstrumentationIsTheOwnersToChoose(t *testing.T) {
 // It used to be opened from the parent span, whose context is the one the
 // transaction was started on: the request was then sent on that, and whatever
 // the caller had put on its own context since — a deadline for this one call,
-// a proxy choice — was dropped without a word. A data-platform importer's
-// proxy rotation was off in every environment with tracing enabled that way.
+// a proxy choice — was dropped without a word. A client that
+// picked its proxy that way stopped rotating wherever tracing was enabled.
 func TestSentry_outgoingCallKeepsItsCallersContext(t *testing.T) {
 	app, _ := newSentryApp(t, map[string]string{"SENTRY_ENABLE_TRACING": "true"})
 	slow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

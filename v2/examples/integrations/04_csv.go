@@ -57,10 +57,19 @@ func exportSmall(rows []SalesRow) ([]byte, core.IError) {
 
 // exportHandler writes straight to the response. Nothing is buffered here
 // either, so the client starts receiving while the rows are still being read.
+//
+// The price is that 200 has gone out before the last row is known. Returning an
+// error after that changes nothing: the body ends normally and the user keeps
+// half a file that looks whole. Breaking the connection is the only way left to
+// say the download failed, and http.ErrAbortHandler is how net/http spells it.
 func exportHandler(c core.IHTTPContext, next func() ([]SalesRow, core.IError)) error {
 	c.Response().Header().Set("Content-Type", "text/csv; charset=utf-8")
 	c.Response().Header().Set("Content-Disposition", `attachment; filename="sales.csv"`)
-	return exportStreaming(c.Response(), next)
+	if err := exportStreaming(c.Response(), next); err != nil {
+		c.Log().Error("export cut short", "err", err)
+		panic(http.ErrAbortHandler)
+	}
+	return nil
 }
 
 // exportStreaming holds one batch in memory at a time.

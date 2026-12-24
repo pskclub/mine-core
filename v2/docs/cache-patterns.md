@@ -1,7 +1,7 @@
 # Cache-aside patterns
 
-Cache-aside is the pattern behind almost every cache: look in the cache, and on a
-miss compute the value and store it. `Remember` is that, in one call.
+cache-aside คือ pattern ที่อยู่เบื้องหลัง cache แทบทุกตัว: ดูใน cache ก่อน ถ้า miss ก็คำนวณค่าแล้วเก็บไว้
+`Remember` คือทั้งหมดนั้นในคำสั่งเดียว
 
 ```go
 user, err := core.Remember(ctx.Cache(), "user:"+id, time.Minute, func() (User, error) {
@@ -9,15 +9,15 @@ user, err := core.Remember(ctx.Cache(), "user:"+id, time.Minute, func() (User, e
 })
 ```
 
-## What Remember guarantees
+<a id="what-remember-guarantees"></a>
 
-A cache that is **down**, **disabled**, or holding a value written by an **older
-version of the struct** is not an error: the loader runs and the result is
-served. Only the loader failing fails the call.
+## Remember รับประกันอะไร
 
-That is the property that makes it safe to sprinkle around. Adding a cache cannot
-introduce a new way for the request to fail — the worst case is the speed you had
-before.
+cache ที่ **ล่ม** cache ที่เป็น **disabled** หรือ cache ที่เก็บค่าซึ่งเขียนจาก **struct เวอร์ชันเก่า**
+ไม่นับเป็น error: loader จะรันแล้วส่งผลลัพธ์นั้นกลับไป การเรียกจะล้มเหลวก็ต่อเมื่อ loader ล้มเหลวเท่านั้น
+
+คุณสมบัตินี้ทำให้เอาไปแทรกตรงไหนก็ปลอดภัย การเพิ่ม cache ไม่ได้เพิ่มช่องทางใหม่ให้ request ล้มเหลว —
+แย่ที่สุดก็แค่เร็วเท่าเดิมก่อนมี cache
 
 ```go
 // with redis:     one GET
@@ -25,15 +25,44 @@ before.
 // with a stale-shaped value: one loadUser, and the key is overwritten
 ```
 
+<a id="when-the-loader-fails"></a>
+
+### เมื่อ loader ล้มเหลว
+
+ไม่มีอะไรถูกเก็บลง cache ครั้งถัดไปจึงลองใหม่เสมอ ส่วน error ที่ได้กลับมา:
+
+| loader คืนอะไร | `Remember` คืนอะไร |
+|---|---|
+| `IError` เช่น `errmsgs.NotFound` | status, `code` และ `fields` เดิม แต่ข้อความมี `cache: load: ` นำหน้า |
+| error ธรรมดา | 500 `INTERNAL_SERVER_ERROR` ข้อความ `cache: load` |
+
+`errors.Is(err, errmsgs.NotFound)` ยังเป็นจริง แต่ถ้า `return err` ออกไปตรงๆ client จะเห็น
+`"cache: load: not found"` ให้ตอบด้วย error ของเราเอง:
+
+```go
+user, err := core.Remember(c.Cache(), "user:"+id, time.Minute, func() (User, error) {
+    return loadUser(c, id)
+})
+if errors.Is(err, errmsgs.NotFound) {
+    return c.NewError(err, emsgs.UserNotFound)     // 404 ข้อความของเรา
+}
+if err != nil {
+    return c.NewError(err, errmsgs.InternalServerError)
+}
+```
+
+`RememberOnce` ทำแบบเดียวกัน
+
+<a id="stampedes"></a>
+
 ## Stampedes
 
-When a hot key expires, every request that wanted it computes the same value at
-the same moment. If the loader is a 200ms query, a thousand concurrent requests
-become a thousand concurrent 200ms queries, and the database that was fine a
-second ago is not.
+พอ key ที่ถูกใช้หนักหมดอายุ ทุก request ที่ต้องการค่านั้นจะคำนวณค่าเดียวกันพร้อมกัน
+ถ้า loader คือ query ที่ใช้เวลา 200ms request หนึ่งพันตัวที่เข้ามาพร้อมกันก็กลายเป็น query 200ms
+หนึ่งพันตัวพร้อมกัน แล้ว database ที่เมื่อครู่ยังปกติดีก็ไม่ปกติอีกต่อไป
 
-`RememberOnce` puts a lock around the loader: one caller computes, the rest wait
-for it to publish, and fall back to loading themselves rather than failing.
+`RememberOnce` เอา lock ครอบ loader ไว้: caller ตัวเดียวคำนวณ ที่เหลือรอให้ตัวนั้นเก็บผลลัพธ์
+ถ้ารอไม่ได้ผลก็โหลดเองแทนที่จะล้มเหลว
 
 ```go
 report, err := core.RememberOnce(ctx.Cache(), "report:"+id,
@@ -42,36 +71,35 @@ report, err := core.RememberOnce(ctx.Cache(), "report:"+id,
     func() (Report, error) { return buildReport(ctx, id) })
 ```
 
-| Use | When |
+| ใช้ | เมื่อไหร่ |
 |---|---|
-| `Remember` | the loader is cheap, or the key is not hot |
-| `RememberOnce` | the loader is expensive **and** many callers want the same key at once |
+| `Remember` | loader ใช้ต้นทุนต่ำ หรือ key ไม่ได้ถูกใช้หนัก |
+| `RememberOnce` | loader ใช้ต้นทุนสูง **และ** มี caller จำนวนมากต้องการ key เดียวกันพร้อมกัน |
 
-The wait should be a little longer than the loader's p99. Too short and everybody
-falls through to computing it anyway; too long and a slow loader holds a thousand
-requests instead of failing them.
+เวลาที่รอควรนานกว่า p99 ของ loader เล็กน้อย สั้นไปทุกคนก็หลุดไปคำนวณเองอยู่ดี
+ยาวไป loader ที่ช้าจะยึด request ไว้เป็นพันตัวแทนที่จะปล่อยให้ล้มเหลว
 
-### Jittering the TTL
+<a id="jittering-the-ttl"></a>
 
-A thousand keys written in the same second expire in the same second. Spread
-them:
+### กระจาย TTL ด้วย jitter
+
+key หนึ่งพันตัวที่เขียนในวินาทีเดียวกันจะหมดอายุในวินาทีเดียวกัน ให้กระจายออก:
 
 ```go
 ttl := 5*time.Minute + time.Duration(rand.Int63n(int64(30*time.Second)))
 core.Remember(c, key, ttl, load)
 ```
 
-Cheap, and it turns a periodic cliff into a flat line.
+ต้นทุนต่ำ และเปลี่ยนโหลดที่กระชากเป็นรอบๆ ให้เรียบเป็นเส้นตรง
 
 ## Invalidation
 
-Two strategies, and mixing them badly is where stale data comes from.
+มีสองกลยุทธ์ และข้อมูลเก่าค้างเกิดจากการเอาสองแบบนี้มาปนกันแบบไม่ระวัง
 
-**Expire and forget.** Give the key a short TTL and let it go stale for that
-long. Simplest, and correct for anything where "up to a minute old" is fine.
+**ปล่อยให้หมดอายุเอง** ตั้ง TTL สั้นๆ แล้วยอมให้ค่าเก่าค้างได้นานเท่า TTL นั้น ง่ายที่สุด
+และถูกต้องสำหรับทุกอย่างที่ "เก่าได้ไม่เกินหนึ่งนาที" ยังรับได้
 
-**Write-through invalidation.** Delete the key whenever the underlying data
-changes:
+**invalidate ตอนเขียน** ลบ key ทุกครั้งที่ข้อมูลต้นทางเปลี่ยน:
 
 ```go
 func UpdateUser(ctx core.IContext, u *User) core.IError {
@@ -83,13 +111,11 @@ func UpdateUser(ctx core.IContext, u *User) core.IError {
 }
 ```
 
-Order matters: **write first, then invalidate.** Invalidating before the write
-lets a concurrent read repopulate the cache with the old value, and the cache is
-then wrong until the TTL saves it.
+ลำดับสำคัญ: **เขียนก่อน แล้วค่อย invalidate** ถ้า invalidate ก่อนเขียน
+การอ่านที่เข้ามาพร้อมกันอาจเอาค่าเก่ากลับไปใส่ cache แล้ว cache จะผิดอยู่อย่างนั้นจนกว่า TTL จะมาช่วย
 
-Both derived keys are listed there on purpose. The thing that actually breaks
-cache invalidation is a value derived from another value, cached under a key
-nobody remembers to delete. Two habits help:
+โค้ดข้างบนตั้งใจไล่ key ของ user ไว้ครบทั้งสองตัว สิ่งที่ทำให้การ invalidate cache พังจริงๆ
+คือค่าที่คำนวณต่อมาจากอีกค่า แล้วเก็บไว้ใต้ key ที่ไม่มีใครจำได้ว่าต้องลบ มีสองนิสัยที่ช่วยได้:
 
 ```go
 // 1. put derived keys under a prefix, and clear the prefix
@@ -102,14 +128,16 @@ key := fmt.Sprintf("user:%s:v%d:profile", id, v)
 // bumping ver:user:<id> makes every derived key unreachable at once
 ```
 
-The second is worth the trouble for entities with many derived views: there is no
-list of keys to keep in sync, and no window where half of them are invalidated.
+แบบที่สองคุ้มแรงสำหรับ entity ที่มีข้อมูลแตกออกไปหลายมุม: ไม่มีรายชื่อ key ให้คอยดูแลให้ตรงกัน
+และไม่มีช่วงที่ invalidate ไปแล้วแค่ครึ่งเดียว
 
-## Invalidating across replicas
+<a id="invalidating-across-replicas"></a>
 
-Deleting a key in redis invalidates it for everyone, because there is one redis.
-Invalidating something held **in a process** — a config struct, a feature flag
-map — needs a message, which is what [pub/sub](./pubsub.md) is for:
+## Invalidate ข้าม replica
+
+ลบ key ใน redis เท่ากับ invalidate ให้ทุกคน เพราะ redis มีตัวเดียว
+แต่ถ้าจะ invalidate สิ่งที่ถืออยู่ **ใน process** — เช่น struct ของ config หรือ map ของ feature flag —
+ต้องส่ง message ซึ่งเป็นหน้าที่ของ [pub/sub](./pubsub.md):
 
 ```go
 // the writer
@@ -122,23 +150,25 @@ sub.On("config.changed", func(ctx core.IContext, msg *core.PubSubMessage) error 
 })
 ```
 
-## What to cache
+<a id="what-to-cache"></a>
 
-| Good | Bad |
+## ควร cache อะไร
+
+| เหมาะ | ไม่เหมาะ |
 |---|---|
-| expensive reads with many more reads than writes | anything written more often than it is read |
-| results of an external API call | data that must be exactly current |
-| computed aggregates and reports | large blobs — [storage](./storage.md) is for those |
-| session and token lookups | the only copy of anything |
+| การอ่านที่ต้นทุนสูง และอ่านบ่อยกว่าเขียนมาก | อะไรก็ตามที่เขียนบ่อยกว่าอ่าน |
+| ผลลัพธ์จากการเรียก API ภายนอก | ข้อมูลที่ต้องเป็นปัจจุบันเป๊ะ |
+| ยอดรวมและรายงานที่คำนวณไว้ | blob ขนาดใหญ่ — ให้ใช้ [storage](./storage.md) |
+| การค้นหา session และ token | สำเนาเดียวของอะไรก็ตาม |
 
-The measurement worth doing before adding a cache: how long does the uncached
-path actually take, and how often is it called? A cache in front of a 2ms query
-called twice a minute adds a class of bug and saves nothing.
+สิ่งที่ควรวัดก่อนเพิ่ม cache: เส้นทางที่ไม่มี cache ใช้เวลาจริงเท่าไหร่ และถูกเรียกบ่อยแค่ไหน
+เอา cache ไปวางหน้า query 2ms ที่ถูกเรียกนาทีละสองครั้ง ได้ bug ประเภทใหม่มาโดยไม่ประหยัดอะไรเลย
 
-## Negative caching
+<a id="negative-caching"></a>
 
-A key that is looked up constantly and does not exist hits the database every
-time. Cache the absence too — briefly:
+## Cache ผลลัพธ์ว่า "ไม่มี" (negative caching)
+
+key ที่ถูกค้นหาอยู่ตลอดแต่ไม่มีอยู่จริงจะไปถึง database ทุกครั้ง ให้ cache ความไม่มีไว้ด้วย — แค่ช่วงสั้นๆ:
 
 ```go
 type cachedUser struct {
@@ -158,14 +188,13 @@ res, err := core.Remember(c, "user:"+id, 30*time.Second, func() (cachedUser, err
 })
 ```
 
-Give the negative entry a much shorter TTL than the positive one. A user who
-signs up should not be told they do not exist for the next five minutes.
+ให้ TTL ของรายการที่ "ไม่มี" สั้นกว่าของรายการที่มีอยู่มากๆ ผู้ใช้ที่เพิ่งสมัครเสร็จ
+ไม่ควรถูกบอกว่าไม่มีบัญชีไปอีกห้านาที
 
 ## Warming
 
-A cache that is empty after every deploy hands the first minute of traffic
-straight to the database. When that matters, populate the hot keys at startup or
-on a [schedule](./scheduler.md):
+cache ที่ว่างเปล่าหลังทุก deploy ส่ง traffic นาทีแรกตรงไปที่ database ทั้งหมด ถ้าเรื่องนี้มีผล
+ให้เติม key ที่ถูกใช้หนักไว้ตั้งแต่ตอน start หรือเติมตาม [schedule](./scheduler.md):
 
 ```go
 sc.AddByCron("warm-cache", "*/5 * * * *", func(c core.ICronjobContext) error {
@@ -178,9 +207,8 @@ sc.AddByCron("warm-cache", "*/5 * * * *", func(c core.ICronjobContext) error {
 })
 ```
 
-Warming is a workaround for a loader that is too slow to be hit cold. If the
-uncached path cannot serve traffic at all, the cache is not a cache any more —
-it is a dependency, and it should be one you can lose.
+การ warm cache เป็นทางเลี่ยงสำหรับ loader ที่ช้าเกินกว่าจะรับตอน cache ว่างได้ ถ้าเส้นทางที่ไม่มี cache
+รับ traffic ไม่ได้เลย สิ่งนั้นไม่ใช่ cache แล้ว — มันคือ dependency และควรเป็น dependency ที่หายไปได้
 
 ## Best practices
 
@@ -191,7 +219,8 @@ it is a dependency, and it should be one you can lose.
 - **ใส่เวอร์ชันไว้ใน key** (`user:v2:<id>`) เพื่อให้เปลี่ยนรูปแบบค่าได้โดยไม่ต้องไล่ลบ
 - **TTL สั้นกว่าที่คิดไว้หนึ่งขั้นเสมอ** และ invalidate ตอนเขียนด้วย — พึ่ง TTL อย่างเดียว
   แปลว่าข้อมูลเก่าค้างได้นานเท่า TTL
-- **`Remember` แทนการเขียน get-miss-set เอง** — มันกัน stampede ให้ด้วย
+- **`Remember` แทนการเขียน get-miss-set เอง** — cache ล่มหรือค่าเก่าผิดรูปก็ยังตอบได้ แต่มัน**ไม่กัน
+  stampede** ตัวที่กันคือ [`RememberOnce`](#stampedes)
 - **negative caching สำหรับ id ที่ไม่มีจริงแต่ถูกยิงบ่อย** ด้วย TTL สั้นมาก
 - **อย่า cache สิ่งที่คำนวณเร็วกว่าการอ่าน cache** — round trip ก็มีราคา
 - **อย่าเก็บสิ่งที่หายไม่ได้ไว้ใน cache** (session ที่ไม่มีที่อื่น, counter ที่ต้องแม่น) —

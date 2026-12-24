@@ -1,14 +1,16 @@
 # Validation
 
-A typed, fluent builder. Build a `valid.Validator` from the context, chain
-type-specific rules per field, and return `v.Error()`.
+builder แบบ typed ที่เขียนต่อกันเป็น chain ได้ สร้าง `valid.Validator` จาก context
+ต่อ rule ตามชนิดของแต่ละ field แล้วคืน `v.Error()`
 
-> Not just for HTTP: **job parameters validate the same way** — a job's run
-> context is a `core.IContext`, so everything on this page (including the DB
-> rules) works inside a job. See [jobs-defining.md](./jobs-defining.md#parameters). Machine codes are separate
-from human messages, and DB rules never swallow errors.
+> ไม่ได้มีไว้สำหรับ HTTP อย่างเดียว: **parameter ของ job ก็ตรวจแบบเดียวกัน** — context ของ run
+> เป็น `core.IContext` ทุกอย่างในหน้านี้ (รวม DB rule) จึงใช้ใน job ได้
+> ดู [jobs-defining.md](./jobs-defining.md#parameters) code สำหรับเครื่องแยกจากข้อความสำหรับคน
+> และ DB rule ไม่มีวันกลืน error
 
-## Basic usage
+<a id="basic-usage"></a>
+
+## การใช้งานพื้นฐาน
 
 ```go
 import "github.com/pskclub/mine-core/v2/valid"
@@ -23,8 +25,8 @@ func (r *CreateUserRequest) Valid(ctx core.IContext) core.IError {
 }
 ```
 
-Fields are pointers (from JSON binding). Empty/nil values are **skipped by every
-rule except `Required`**, so optional fields validate only when present.
+field เป็น pointer (มาจาก JSON binding) **ทุก rule ข้ามค่าว่าง/nil ยกเว้น `Required`**
+field ที่ optional จึงถูกตรวจเฉพาะตอนที่ส่งมา
 
 ### ไม่ได้ส่ง, ส่งค่าว่าง, และ required
 
@@ -50,25 +52,86 @@ v.Str("change_at", r.ChangeAt).NotBlank().Date()
 `Required` อ่าน `""` ว่าไม่ได้ส่ง แต่ **`"   "` ผ่าน `Required`** เพราะช่องว่างก็คือค่า
 — field ที่บังคับกรอกและต้องมีเนื้อจริงจึงเขียน `Required().NotBlank()` คู่กัน
 
+### ส่งมาหรือไม่ส่ง: `Field`
+
+builder ที่มีชนิด (`Str`, `Int`, `Arr`, …) ตอบไม่ได้สองกรณี: object ซ้อน
+(`*AddressRequest`) ซึ่งไม่มี builder ของมันเอง และ field ที่**ต้องส่ง key มา แต่ส่ง
+`""` ได้** ซึ่ง `Str(...).Required()` ปัดตก `v.Field` ถามแค่ว่าค่าเป็น `nil` ไหม:
+
+```go
+v.Field("address", r.Address).Required()          // object ซ้อนต้องส่งมา
+v.Nested("address", r.Address)                    // แล้วค่อยตรวจข้างใน
+v.Field("check_in_at", r.CheckInAt).Required()    // ต้องมี key; "" ก็ผ่าน
+```
+
+| ค่าที่ส่ง (`*string`) | `Str(...).Required()` | `Field(...).Required()` |
+|---|---|---|
+| ไม่ส่ง (nil) | `REQUIRED` | `REQUIRED` |
+| `""` | `REQUIRED` | ผ่าน |
+| `"x"` | ผ่าน | ผ่าน |
+
+เขียนแทน `v.Must("address", "REQUIRED", r.Address != nil)` ได้ตรงตัว และต่างกันตรงที่
+`postmangen` อ่านออก — field จึงไปอยู่ใน `required` ของ OpenAPI ส่วน `Must` ไม่ถูกอ่าน
+
+`Field` รับได้เฉพาะชนิดที่เป็น `nil` ได้ (pointer, map, slice, interface, func) ส่ง
+`string` หรือ struct ที่ไม่ใช่ pointer เข้าไปจะ **panic** ทันที เพราะ `Required` บนค่าที่
+ไม่มีวันเป็น nil จะไม่มีวันตก — request ที่ตั้งใจจะปฏิเสธจะผ่านทุกเทสต์ไปเงียบ ๆ
+
 ## Rules
 
 **String** (`v.Str`): `Trim`, `Lower`, `Apply(fn)`, `Required`, `NotBlank`, `Email`, `URL`, `Length(min,max)`, `Min`, `Max`,
 `In(...)`, `Lowercase`, `Uppercase`, `Contains`, `NotContains`, `Prefix`, `Suffix`,
-`Match(re)`, `Numeric`, `UUID`, `IP`, `Base64`, `JSON`, `Custom(code, ok)`, the
-date/time rules below, plus the DB rules further down.
+`Match(re)`, `Numeric`, `UUID`, `IP`, `Base64`, `JSON`, `Custom(code, ok)`
+รวมถึง rule วันที่/เวลาด้านล่าง และ DB rule ที่อยู่ถัดลงไปอีก
 
 **Number** (`v.Int`, `v.Float`): `Required`, `Min`, `Max`, `Between`, `In(...)`,
 `Positive`.
 
 **Bool** (`v.Bool`): `Required`.
 
-**Time** (`v.Time`, for `*time.Time`): `Required`, `Before(t)`, `After(t)`,
-`Min(t)`, `Max(t)` (inclusive), `Between(start, end)`, `Past`, `Future`,
-`Weekday(days...)`, `Custom(code, ok)`, `Value()`.
+**Time** (`v.Time` สำหรับ `*time.Time`): `Required`, `Before(t)`, `After(t)`,
+`Min(t)`, `Max(t)` (นับค่าขอบด้วย), `Between(start, end)`, `Past`, `Future`,
+`Weekday(days...)`, `Custom(code, ok)`, `Value()`
 
-**Array** (`v.Arr`): `Required`, `Size(n)`, `Min(n)`, `Max(n)`.
+**Array** (`v.Arr`): `Required`, `Size(n)`, `Min(n)`, `Max(n)`, `In(...)` (ทุก element
+ต้องเป็นหนึ่งในตัวเลือก — ใช้กับ multi-select), `Custom(code, ok)`
 
-Rules stop on the first failure **per field** (no piled-up messages).
+**Any** (`v.Field`, for any pointer, map, slice or interface): `Required`,
+`Custom(code, ok)` — ดู "ส่งมาหรือไม่ส่ง: `Field`" ด้านบน
+
+rule หยุดที่ตัวแรกที่ไม่ผ่านของ **แต่ละ field** (ข้อความจึงไม่กองซ้อนกัน)
+
+<a id="zero-values-and-length"></a>
+
+### ค่าศูนย์ ความยาว และขอบเขต
+
+| คำถาม | คำตอบ |
+|---|---|
+| pointer ที่ชี้ไป `0` นับว่าว่างไหม (`v.Int`, `v.Float`) | **ไม่** ว่างเฉพาะ `nil` ค่า `0` ผ่าน `Required` และถูก rule อื่นตรวจตามปกติ |
+| `false` ใน `v.Bool` นับว่าว่างไหม | ไม่ `Required` ถามแค่ว่าเป็น `nil` หรือเปล่า |
+| `Positive` รับ `0` ไหม | ไม่รับ ต้องมากกว่า 0 (ตกด้วย `INVALID_NUMBER_MIN`) ถ้ารับ 0 ได้ให้ใช้ `Min(0)` |
+| `Min`, `Max`, `Between`, `Length` รวมค่าขอบไหม | รวม |
+| `Length`, `Min`, `Max` ของ string นับอะไร | นับ rune (ตัวอักษร Unicode) ไม่ใช่ byte `"กขค"` ยาว 3 แต่สระบนล่างและวรรณยุกต์นับแยก `"น้ำ"` จึงยาว 3 |
+| `Length(1, 80)` กัน `""` ได้ไหม | ไม่ได้ `""` คือไม่ได้ส่ง ทุก rule จึงข้าม ใช้ `Required()` หรือ `NotBlank()` คู่กัน |
+
+<a id="violation-codes"></a>
+
+### code ของแต่ละ rule
+
+| rule | code |
+|---|---|
+| `Required` | `REQUIRED` |
+| `NotBlank` | `BLANK` |
+| `Email` / `URL` / `UUID` / `IP` / `Base64` / `JSON` / `Numeric` | `INVALID_EMAIL` / `INVALID_URL` / `INVALID_UUID` / `INVALID_IP` / `INVALID_BASE64` / `INVALID_JSON` / `INVALID_NUMERIC` |
+| `Length` / `Min` / `Max` ของ string | `INVALID_STRING_LENGTH` / `INVALID_STRING_SIZE_MIN` / `INVALID_STRING_SIZE_MAX` |
+| `In` (ทุกชนิด) | `INVALID_VALUE_NOT_IN_LIST` |
+| `Match` | `INVALID_TYPE` |
+| `Min`, `Positive` / `Max` / `Between` ของตัวเลข | `INVALID_NUMBER_MIN` / `INVALID_NUMBER_MAX` / `INVALID_NUMBER_BETWEEN` |
+| `Size` / `Min` / `Max` ของ array | `INVALID_ARRAY_SIZE` / `INVALID_ARRAY_SIZE_MIN` / `INVALID_ARRAY_SIZE_MAX` |
+| `Date` / `Time` / `DateTime` | `INVALID_DATE` / `INVALID_TIME` / `INVALID_DATETIME` |
+| `Unique`, `MongoUnique` | `UNIQUE` |
+| `Exists`, `MongoExists` | `NOT_EXISTS` |
+| `Custom`, `Check`, `CheckDB`, `Must` | code ที่เราตั้งเอง |
 
 ## Normalizers: `Trim`, `Lower`, `Apply`
 
@@ -112,17 +175,19 @@ v.Str("phone", &r.Phone).Trim().Apply(toE164).Required().Match(phoneRe)
 
 สองข้อควรระวัง:
 
-- **ต้องเป็น pointer ที่ชี้เข้า payload** ถ้าส่งตัวชั่วคราวอย่าง `v.Str("x", utils.Ptr(s))`
+- **ต้องเป็น pointer ที่ชี้เข้า payload** ถ้าส่งตัวชั่วคราวอย่าง `v.Str("x", utils.ToPointer(s))`
   ค่าที่ normalize จะตกอยู่กับตัวแปรลอย ๆ payload ไม่เปลี่ยน และไม่มี error เตือน
 - **อย่าใช้เหมารวมทุก field** password ที่ลงท้ายด้วยช่องว่างคือรหัสที่ถูกต้อง และ
   free text บางอันต้องการ indent เดิม จึงจงใจให้เป็น opt-in รายฟิลด์ ไม่มีสวิตช์
   trim ทั้งระบบที่ชั้น binding
 
-## Dates and times
+<a id="dates-and-times"></a>
 
-Strict by default, permissive when you say so. Each rule takes the layouts it
-accepts; with none it keeps its historical single format, and the `Any*` variants
-accept every format the package knows:
+## วันที่และเวลา
+
+ค่าตั้งต้นคือตรวจเข้ม จะผ่อนเมื่อสั่งเท่านั้น แต่ละ rule รับ layout ที่ยอมให้ผ่าน
+ถ้าไม่ส่ง layout เลยจะใช้รูปแบบเดียวที่ใช้มาแต่เดิม ส่วนตระกูล `Any*`
+รับทุกรูปแบบที่แพ็กเกจรู้จัก:
 
 ```go
 v.Str("dob", r.DOB).Date()                            // 2026-07-15 only
@@ -139,47 +204,46 @@ v.Str("at", r.At).ISO8601()                // RFC 3339 exactly
 v.Str("when", r.When).AnyTemporal()        // a date, a time, or both
 ```
 
-What each set contains is in `valid.DateLayouts`, `valid.TimeLayouts` and
-`valid.DateTimeLayouts`. Append at init time to teach the validator a house
-format:
+แต่ละชุดมีอะไรบ้าง ดูได้ที่ `valid.DateLayouts`, `valid.TimeLayouts` และ
+`valid.DateTimeLayouts` ถ้าอยากให้ validator รู้จักรูปแบบที่ใช้กันเองภายใน ให้ append ตอน init:
 
 ```go
 func init() { valid.DateLayouts = append(valid.DateLayouts, "02 Jan 06") }
 ```
 
-Three things worth knowing:
+สามเรื่องที่ควรรู้:
 
 - **ค่าต้องตรง layout เป๊ะ ๆ** ช่องว่างหน้า/หลังทำให้ตก ไม่ได้ถูกตัดทิ้ง —
   `" 2026-07-15 "` คือ `INVALID_DATE` เพราะ service ได้ string ดิบไปใช้ต่อ ถ้า
   validator ปล่อยผ่าน `time.Parse` ฝั่งนั้นจะพัง แล้ว field กลายเป็น null เงียบ ๆ
   ทั้งที่ผ่าน 400 มาแล้ว ถ้ารู้ว่า client ส่งค่ามีช่องว่างติดมา ให้ trim ตอน bind
-- **Kinds don't blur.** `AnyDate` rejects a value carrying a clock,
-  `AnyDateTime` rejects a bare date. A field whose precision the client picks
-  wants `AnyTemporal`.
-- **Fractional seconds** are always accepted after a seconds field, so
-  `DateTime()` also matches `2026-07-15 08:30:00.123` — that is `time.Parse`'s
-  own rule.
-- **`02/01/2006` is day-first.** `03/04/2026` is 3 April. A month-first API must
-  ask for it: `Date("01/02/2006")` — no auto-detecting rule can tell them apart.
+- **แต่ละชนิดไม่ปนกัน** `AnyDate` ไม่รับค่าที่มีเวลาติดมา `AnyDateTime` ไม่รับวันที่เปล่าๆ
+  field ที่ให้ client เลือกความละเอียดเองให้ใช้ `AnyTemporal`
+- **เศษวินาที** รับเสมอเมื่ออยู่หลังวินาที `DateTime()` จึงรับ `2026-07-15 08:30:00.123` ด้วย
+  — เป็นกติกาของ `time.Parse` เอง
+- **`02/01/2006` คือวันขึ้นก่อน** `03/04/2026` คือ 3 เมษายน API ที่เอาเดือนขึ้นก่อนต้องระบุเอง:
+  `Date("01/02/2006")` — ไม่มีกฎเดาอัตโนมัติไหนแยกสองแบบนี้ออก
 
-### From a string to the temporal rules
+<a id="from-a-string-to-the-temporal-rules"></a>
 
-`AsTime` parses the string and continues as a `*time.Time` chain, so range rules
-apply to what the client actually sent:
+### จาก string ไปใช้ rule ของเวลา
+
+`AsTime` parse string แล้วต่อเป็น chain ของ `*time.Time` rule ที่ตรวจช่วงเวลา
+จึงทำงานกับค่าที่ client ส่งมาจริง:
 
 ```go
 v.Str("starts_at", r.StartsAt).Required().AsTime().Future()
 v.Str("dob", r.DOB).AnyDate().AsTime().Past()
 ```
 
-`AsTimeIn(loc, layouts...)` reads a zone-less value in the location given —
-`2026-07-15` as midnight in Bangkok rather than in UTC. A value that carries its
-own offset keeps it.
+`AsTimeIn(loc, layouts...)` อ่านค่าที่ไม่มี time zone ตาม location ที่ให้ไว้ —
+`2026-07-15` จึงเป็นเที่ยงคืนที่กรุงเทพฯ ไม่ใช่เที่ยงคืน UTC
+ส่วนค่าที่มี offset ติดมาแล้วยังใช้ offset ของมันเอง
 
-A field that already failed a string rule, or that is absent, carries that state
-over: no second violation for the same field, and the rules after it skip.
+field ที่ตก rule ของ string ไปแล้ว หรือไม่ได้ส่งมา จะพาสถานะนั้นติดมาด้วย:
+field เดิมไม่มี violation ที่สอง และ rule ที่ตามมาถูกข้ามไป
 
-`Value()` exposes the parsed time for cross-field checks:
+`Value()` คืนเวลาที่ parse แล้ว ไว้ใช้ตรวจข้าม field:
 
 ```go
 start := v.Str("start", r.Start).Required().AsTime()
@@ -189,15 +253,17 @@ if s, e := start.Value(), end.Value(); s != nil && e != nil {
 }
 ```
 
-Parsing is available on its own too: `valid.ParseDate`, `valid.ParseClock`,
-`valid.ParseDateTime`, and `valid.ParseTime(s, layouts...)` (no layouts = any
-known format), each returning `(time.Time, bool)`.
+จะใช้แค่ตัว parse ก็ได้: `valid.ParseDate`, `valid.ParseClock`,
+`valid.ParseDateTime` และ `valid.ParseTime(s, layouts...)` (ไม่ส่ง layout = รับทุกรูปแบบ
+ที่รู้จัก) ทุกตัวคืน `(time.Time, bool)`
 
-## Adding rules to the same field on separate lines
+<a id="adding-rules-to-the-same-field-on-separate-lines"></a>
 
-`v.Str(...)` (and `v.Int`/`v.Bool`/`v.Arr`) return a **field builder** (a pointer).
-Keep it in a variable to continue its rules on later lines — the same builder is
-reused, so **stop-on-first still applies** (one violation per field):
+## เพิ่ม rule ให้ field เดิมแยกคนละบรรทัด
+
+`v.Str(...)` (และ `v.Int`/`v.Bool`/`v.Arr`) คืน **field builder** (เป็น pointer)
+เก็บใส่ตัวแปรไว้แล้วเติม rule ในบรรทัดถัดๆ ไปได้ — ยังเป็น builder ตัวเดิม
+**จึงยังหยุดที่ตัวแรกที่ไม่ผ่านเหมือนเดิม** (หนึ่ง violation ต่อ field):
 
 ```go
 email := v.Str("email", r.Email)
@@ -207,7 +273,7 @@ email.Min(3)
 // empty email → only REQUIRED (later rules skip, exactly like one chain)
 ```
 
-This is the clean way to split a long chain, or to add a rule conditionally:
+ใช้วิธีนี้เมื่ออยากแบ่ง chain ยาวๆ ให้อ่านง่าย หรือเติม rule แบบมีเงื่อนไข:
 
 ```go
 name := v.Str("name", r.Name)
@@ -218,14 +284,19 @@ if isCreate {
 }
 ```
 
-> ⚠️ Don't call `v.Str("email", …)` **twice** for the same field — each call makes
-> an *independent* builder (stop-on-first won't carry over, and the JSON output
-> keeps only the last violation for that field). Store the builder in a variable
-> instead, or use one chain.
+::: warning
+ควรใช้ builder ตัวเดียวต่อหนึ่ง field เรียก `v.Str("email", …)` ครั้งที่สองจะได้ builder
+ที่ *เป็นอิสระจากกัน*: rule ของมันยังรัน (DB rule ก็ยัง query) สิ่งที่รายงานออกไปคือ violation
+**แรก** ที่บันทึกไว้ของ field นั้น ไม่ว่า builder ตัวไหนหรือ `Must` เป็นคนบันทึก
+ลำดับที่เขียน rule จึงเป็นตัวกำหนดว่า client จะเห็นอะไร ให้เก็บ builder ไว้ในตัวแปร
+หรือเขียนเป็น chain เดียว
+:::
 
-For conditional blocks across *several* fields, prefer [`When`](#conditional-cross-field-validation).
+ถ้าเงื่อนไขครอบ *หลาย* field ใช้ [`When`](#conditional-cross-field-validation) ดีกว่า
 
-## Nested / arrays of objects
+<a id="nested-arrays-of-objects"></a>
+
+## object ซ้อนและ array ของ object
 
 ```go
 v.Each("items", len(r.Items), func(iv *valid.Validator, i int) {
@@ -237,19 +308,31 @@ v.Each("items", len(r.Items), func(iv *valid.Validator, i int) {
 
 ## DB rules
 
-`Unique`/`Exists` run a query. If the query itself fails (bad column, connection
-lost) the error is **surfaced as HTTP 500**, not silently passed — v1 swallowed
-these, letting duplicates through.
+`Unique`/`Exists` ต้องรัน query ถ้าตัว query เองพัง (ชื่อคอลัมน์ผิด, connection หลุด)
+error จะ **ออกมาเป็น HTTP 500** ไม่ปล่อยผ่านเงียบๆ — v1 กลืน error พวกนี้ไว้
+ค่าซ้ำจึงหลุดเข้าไปได้
 
 ```go
 v.Str("email", r.Email).Unique("users", "email")
 v.Str("code",  r.Code).Exists("coupons", "code")
 ```
 
-### Complex conditions (Scopes)
+ค่าที่ซ้ำตกด้วย code `UNIQUE` ค่าที่หาไม่เจอตกด้วย `NOT_EXISTS` ทั้งคู่อยู่ใน 400 `INVALID_PARAMS`
+เหมือน rule อื่น
 
-`Unique`/`Exists` take any number of **Scopes** — `func(*gorm.DB) *gorm.DB` — so
-you can express tenant scoping, soft-delete filters, or exclude the current row:
+::: warning
+**`Unique` เป็นการเช็กก่อนเขียน จึงแพ้ race ได้** สอง request ที่มาพร้อมกันผ่าน rule นี้ได้ทั้งคู่
+แล้วตัวที่ช้ากว่าไปชน unique index ตอน insert ได้ 409 `DUPLICATE_KEY` ที่ไม่มี `fields`
+ถ้าอยากให้ทั้งสองทางตอบหน้าตาเดียวกัน ดู
+[เปลี่ยน 409 ให้เป็น error ของ field](./repository-recipes.md#duplicate-key-as-a-field-error)
+:::
+
+<a id="complex-conditions-scopes"></a>
+
+### เงื่อนไขที่ซับซ้อนขึ้น (Scopes)
+
+`Unique`/`Exists` รับ **Scope** กี่ตัวก็ได้ — `func(*gorm.DB) *gorm.DB` —
+จึงจำกัดให้อยู่ใน tenant เดียว, กรองแถวที่ soft delete หรือยกเว้นแถวปัจจุบันได้:
 
 ```go
 // unique email WITHIN a tenant, excluding the record being updated
@@ -270,8 +353,8 @@ v.Str("email", r.Email).Unique("users", "email", func(db *gorm.DB) *gorm.DB {
 })
 ```
 
-Helpers: `valid.Except(column, value)` (adds `column != value`) and
-`valid.Cond(query, args...)` (adds a `WHERE`). Compose as many as you need.
+ตัวช่วยที่มีให้: `valid.Except(column, value)` (เติม `column != value`) และ
+`valid.Cond(query, args...)` (เติม `WHERE`) ใช้ร่วมกันกี่ตัวก็ได้
 
 ### Mongo
 
@@ -280,11 +363,15 @@ v.Str("email", r.Email).MongoUnique("users", bson.M{"email": *r.Email})
 v.Str("ref",   r.Ref).MongoExists("orders", bson.M{"ref": *r.Ref})
 ```
 
-### Fully custom (`Check` / `CheckDB`)
+<a id="fully-custom-check-checkdb"></a>
 
-For logic the built-ins don't cover, `Check` runs a predicate with the context
-(DB, cache, repositories). A returned error is treated as infra failure (500);
-`ok=false` records a violation with your code:
+### เขียนเงื่อนไขเองทั้งหมด (`Check` / `CheckDB`)
+
+logic ที่ rule สำเร็จรูปไม่ครอบคลุม ให้ใช้ `Check` ซึ่งรัน predicate โดยมี context ให้
+(DB, cache, repository) ถ้า `ok=false` จะบันทึก violation ด้วย code ที่ตั้งไว้
+ส่วน error ที่คืนมาถือว่า infra พัง (500 `VALIDATION_ERROR`) — ยกเว้น error นั้นเป็น
+`core.IError` ซึ่งจะใช้เป็นคำตอบตามนั้นเลย: service ที่เรียกข้างใน check แล้วตอบ
+`NOT_FOUND` ก็ยังได้ 404 กับ code เดิม `CheckDB` ก็ทำงานแบบเดียวกัน
 
 ```go
 v.Str("coupon", r.Coupon).Check("COUPON_INVALID", func(ctx core.IContext, code string) (bool, error) {
@@ -293,8 +380,8 @@ v.Str("coupon", r.Coupon).Check("COUPON_INVALID", func(ctx core.IContext, code s
 })
 ```
 
-For a check not tied to a single string value, use the validator-level
-`CheckDB(field, code, fn)`:
+ถ้าสิ่งที่ตรวจไม่ได้ผูกกับ string ค่าเดียว ใช้ `CheckDB(field, code, fn)`
+ที่อยู่บนตัว validator:
 
 ```go
 v.CheckDB("slug", "SLUG_TAKEN", func(ctx core.IContext) (bool, error) {
@@ -303,9 +390,11 @@ v.CheckDB("slug", "SLUG_TAKEN", func(ctx core.IContext) (bool, error) {
 })
 ```
 
-## Error shape
+<a id="error-shape"></a>
 
-`v.Error()` is a `core.IError` rendering:
+## รูปแบบของ error
+
+`v.Error()` คืน `core.IError` ที่ตอบออกไปเป็น:
 
 ```json
 {
@@ -317,27 +406,28 @@ v.CheckDB("slug", "SLUG_TAKEN", func(ctx core.IContext) (bool, error) {
 }
 ```
 
-Codes are stable and machine-readable; messages are generated from a **catalog**
-of templates (see below).
+code คงที่และให้โปรแกรมอ่านได้ ส่วนข้อความสร้างจาก template ใน **catalog** (ดูด้านล่าง)
 
-## Custom messages
+<a id="custom-messages"></a>
 
-Every rule sets a `Code`; the human `Message` is filled in automatically from a
-template. There are three ways to control it:
+## กำหนดข้อความเอง
 
-**1. Default catalog** (`valid/messages.go`) — templates keyed by code, with
-`{field}` and rule params (`{min}`, `{max}`, `{sub}`, …) interpolated:
+ทุก rule ตั้ง `Code` ให้ ส่วน `Message` ที่ให้คนอ่านถูกเติมจาก template โดยอัตโนมัติ
+ปรับได้สามทาง:
+
+**1. catalog ตั้งต้น** (`valid/messages.go`) — template ที่ใช้ code เป็น key
+แล้วแทนค่า `{field}` กับ parameter ของ rule (`{min}`, `{max}`, `{sub}`, …) ให้:
 
 ```go
 "REQUIRED":               "The {field} field is required",
 "INVALID_NUMBER_BETWEEN": "The {field} field must be between {min} and {max}",
 ```
 
-So `v.Str("email", r.Email).Required()` → `"The email field is required"` with no
-extra work.
+`v.Str("email", r.Email).Required()` จึงได้ `"The email field is required"`
+โดยไม่ต้องทำอะไรเพิ่ม
 
-**2. Override a code globally** (at init — e.g. to localise or reword). Affects
-every field using that code:
+**2. เปลี่ยนข้อความของ code ทั้งระบบ** (ตอน init — เช่น แปลเป็นภาษาอื่นหรือปรับถ้อยคำ)
+มีผลกับทุก field ที่ใช้ code นั้น:
 
 ```go
 func init() {
@@ -346,9 +436,9 @@ func init() {
 }
 ```
 
-**3. Per-rule inline** with `.Message(...)` — override the message of the rule
-**immediately before it**, applied only when that rule is the one that failed.
-So you can give a different message to each rule on the same field:
+**3. กำหนดเฉพาะ rule ใน chain** ด้วย `.Message(...)` — เปลี่ยนข้อความของ rule ที่อยู่
+**ติดกันก่อนหน้า** และใช้เฉพาะเมื่อ rule นั้นคือตัวที่ไม่ผ่าน
+แต่ละ rule ของ field เดียวกันจึงมีข้อความคนละแบบได้:
 
 ```go
 v.Str("password", r.Password).
@@ -364,24 +454,34 @@ v.Int("age", r.Age).
     Between(18, 150).Message("อายุต้องอยู่ระหว่าง 18–150 ปี")
 ```
 
-`.Message()` binds to the preceding rule only:
-- it's a **no-op** when that rule passed or was skipped, and when the field is valid;
-- it overrides the human message while keeping the machine `Code`;
-- stop-on-first still means one violation per field (the first failing rule's,
-  with the message you attached to it).
+`.Message()` ผูกกับ rule ที่อยู่ก่อนหน้าเท่านั้น:
+- **ไม่มีผลอะไร** ถ้า rule นั้นผ่านหรือถูกข้าม และถ้า field ถูกต้องอยู่แล้ว
+- เปลี่ยนแค่ข้อความสำหรับคน ส่วน `Code` สำหรับเครื่องยังเหมือนเดิม
+- ยังหยุดที่ตัวแรกที่ไม่ผ่าน จึงมีหนึ่ง violation ต่อ field (ของ rule แรกที่ไม่ผ่าน
+  พร้อมข้อความที่ผูกไว้กับ rule นั้น)
 
-> For `Must(field, code, ok)` (cross-field), the message comes from the catalog
-> for `code` — register it with `SetMessage`, or reuse an existing code.
+> `Must(field, code, ok)` (ตรวจข้าม field) เอาข้อความมาจาก catalog ตาม `code` —
+> หรือต่อด้วย `.Message(...)` เพื่อเขียนข้อความตรงจุดที่เรียก เหมือน rule ของ field builder:
+>
+> ```go
+> v.Must("redirect_url", "REQUIRED", r.RedirectURL != nil || r.FailRedirectURL == nil).
+>     Message("redirect_url is required when fail_redirect_url is set")
+> ```
+>
+> `.Message` ผูกกับ `Must` ที่อยู่ติดกันก่อนหน้าเท่านั้น และไม่มีผลอะไรถ้า `Must`
+> นั้นผ่าน หรือ field นั้นไม่ผ่านไปก่อนแล้ว
 
-> **i18n:** call `SetMessage` per locale at startup (or swap the catalog). Codes
-> stay constant so clients can also translate on their side by `code`.
+> **i18n:** เรียก `SetMessage` ตาม locale ตอน startup (หรือสลับ catalog ทั้งชุด)
+> code คงที่เสมอ ฝั่ง client จึงแปลเองตาม `code` ได้ด้วย
 
-## Conditional & cross-field validation
+<a id="conditional-cross-field-validation"></a>
 
-For rules that depend on other fields, use `When` (conditional blocks) and `Must`
-(arbitrary predicate → violation on a field).
+## ตรวจแบบมีเงื่อนไขและตรวจข้าม field
 
-**Conditional required** — validate a field only when another says so:
+rule ที่ขึ้นกับ field อื่น ใช้ `When` (บล็อกที่ทำงานตามเงื่อนไข) กับ `Must`
+(predicate อะไรก็ได้ → violation บน field)
+
+**บังคับกรอกแบบมีเงื่อนไข** — ตรวจ field นี้เฉพาะเมื่ออีก field บอกให้ตรวจ:
 
 ```go
 func (r *NotifyRequest) Valid(ctx core.IContext) core.IError {
@@ -396,7 +496,7 @@ func (r *NotifyRequest) Valid(ctx core.IContext) core.IError {
 }
 ```
 
-**Discriminated union** — different rules per `type`:
+**Discriminated union** — ใช้ rule คนละชุดตาม `type`:
 
 ```go
 v.Str("type", r.Type).Required().In("person", "company")
@@ -412,7 +512,7 @@ if r.Type != nil {
 }
 ```
 
-**Cross-field** — compare two fields with `Must(field, code, ok, data...)`:
+**ตรวจข้าม field** — เทียบสอง field ด้วย `Must(field, code, ok, data...)`:
 
 ```go
 // end must be after start
@@ -425,7 +525,7 @@ v.Must("password_confirm", "MISMATCH",
     r.Password != nil && r.PasswordConfirm != nil && *r.Password == *r.PasswordConfirm)
 ```
 
-**Exactly one of** — mutually exclusive fields:
+**ต้องมีตัวเดียวพอดี** — field ที่ส่งมาพร้อมกันไม่ได้:
 
 ```go
 hasEmail := r.Email != nil && *r.Email != ""
@@ -433,7 +533,7 @@ hasPhone := r.Phone != nil && *r.Phone != ""
 v.Must("contact", "REQUIRED_ONE_OF", hasEmail != hasPhone) // XOR: exactly one
 ```
 
-Custom codes get a generic message by default; register your own at init time:
+code ที่ตั้งเองจะได้ข้อความกลางๆ เป็น default ถ้าอยากได้ข้อความเฉพาะ ให้ลงทะเบียนตอน init:
 
 ```go
 func init() {
@@ -442,10 +542,12 @@ func init() {
 }
 ```
 
-## Reusable nested validators
+<a id="reusable-nested-validators"></a>
 
-Define a request piece once as an `IValidatable` (a `Validate(v *valid.Validator)`
-method) and reuse it — standalone, nested under a field, or over a slice.
+## validator ซ้อนที่ใช้ซ้ำได้
+
+นิยามชิ้นส่วนของ request ครั้งเดียวเป็น `IValidatable` (มี method
+`Validate(v *valid.Validator)`) แล้วใช้ซ้ำได้ — ใช้เดี่ยวๆ, ซ้อนใต้ field หรือใช้กับทั้ง slice
 
 ```go
 type AddressRequest struct {
@@ -465,7 +567,7 @@ func (r *AddressRequest) Valid(ctx core.IContext) core.IError {
 }
 ```
 
-**Nest under a field** — `Nested` prefixes every violation with `name.`:
+**ซ้อนใต้ field** — `Nested` เติม `name.` ไว้หน้าทุก violation:
 
 ```go
 type CheckoutRequest struct {
@@ -481,7 +583,7 @@ func (r *CheckoutRequest) Valid(ctx core.IContext) core.IError {
 }
 ```
 
-**Slice of nested objects** — `EachNested` prefixes with `name.<index>.`:
+**slice ของ object ซ้อน** — `EachNested` เติม `name.<index>.` ไว้ข้างหน้า:
 
 ```go
 type OrderRequest struct {
@@ -496,9 +598,8 @@ func (r *OrderRequest) Valid(ctx core.IContext) core.IError {
 }
 ```
 
-The same `AddressRequest`/`ItemRequest` type is now reused everywhere with one
-source of truth for its rules. Inside `Validate`, `v.Ctx()` gives access to the
-context for DB rules (`Unique`/`Exists`).
+type `AddressRequest`/`ItemRequest` ตัวเดิมใช้ซ้ำได้ทุกที่ โดย rule ของมันอยู่ที่เดียว
+ข้างใน `Validate` ใช้ `v.Ctx()` หยิบ context มาใช้กับ DB rule (`Unique`/`Exists`) ได้
 
 ## Best practices
 

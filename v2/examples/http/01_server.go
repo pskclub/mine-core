@@ -83,14 +83,16 @@ func startServer(e *core.Server, env core.IENV) {
 }
 
 // startWithRunner is the same server in a process that also runs jobs, a
-// scheduler or a subscriber. The ordering rule is the reason to switch: the
-// scheduler must stop ticking *before* the drain starts, and Runner is where
-// that sequence lives instead of in a hand-written shutdown nobody re-reads.
+// scheduler or a subscriber. The ordering rule is the reason to switch: requests
+// drain, then the scheduler and the jobs stop, and only then do the pools close.
+// Runner is where that sequence lives instead of in a hand-written shutdown
+// nobody re-reads.
 func startWithRunner(app *core.App, e *core.Server) error {
 	return core.NewRunner(app,
 		core.RunHTTP(e),
-		// Keep the drain under the orchestrator's own grace period, or the
-		// process is killed mid-drain and none of this ordering happens.
-		core.WithDrainTimeout(20*time.Second),
+		// The drain is counted twice (HTTP, then everything else) and the close
+		// timeout comes on top. Keep the sum under the orchestrator's own grace
+		// period, or the process is killed mid-drain.
+		core.WithDrainTimeout(8*time.Second),
 	).Run()
 }

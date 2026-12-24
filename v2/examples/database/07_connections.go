@@ -76,9 +76,9 @@ func registerConnections(env core.IENV, primary, replica *gorm.DB) (*core.App, c
 // reportFromReplica is the good case for a replica: a heavy read whose answer
 // being a second old changes nothing.
 func reportFromReplica(ctx core.IContext) (int64, core.IError) {
-	// ctx.DBS on a name that was never registered returns nil, and nil panics at
-	// the first use. That is deliberate: a wiring mistake should be loud and
-	// immediate rather than a confusing error much later.
+	// ctx.DBS on a name that was never registered returns nil, and NewWithDB
+	// reads nil as "the default connection": without this check a wiring mistake
+	// runs the report on the primary, with no error to say so.
 	replica := ctx.DBS("readonly")
 	if replica == nil {
 		return 0, core.New(500, "INVALID_CONFIG", `no "readonly" connection registered`)

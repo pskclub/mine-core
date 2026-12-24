@@ -1,10 +1,12 @@
-# Running API + Cron Jobs together
+# รัน API กับ Cron Jobs ด้วยกัน
 
-A single service can serve HTTP **and** run scheduled jobs in one process. Both
-share one `App` (one set of connection pools), and shutdown is coordinated so
-in-flight requests and jobs finish cleanly.
+service ตัวเดียวรับ HTTP **และ** รันงานตาม schedule ใน process เดียวกันได้ ทั้งสองฝั่งใช้
+`App` ร่วมกัน (มี connection pool ชุดเดียว) และการ shutdown ทำประสานกัน request กับ job
+ที่ค้างอยู่จึงจบได้เรียบร้อย
 
-## Full example
+<a id="full-example"></a>
+
+## ตัวอย่างเต็ม
 
 ::: code-group
 
@@ -54,7 +56,12 @@ func main() {
 	// ... more routes ...
 
 	// --- Cron ---
-	sc, err := core.NewScheduler(app)
+	bangkok, tzErr := time.LoadLocation("Asia/Bangkok")
+	if tzErr != nil {
+		panic(tzErr)
+	}
+	// without this "0 2 * * *" is 02:00 of the container, which is usually UTC
+	sc, err := core.NewScheduler(app, core.WithSchedulerLocation(bangkok))
 	if err != nil {
 		panic(err)
 	}
@@ -115,28 +122,34 @@ func NightlyReport(c core.ICronjobContext) error {
 
 :::
 
-## Why one `App`
+<a id="why-one-app"></a>
 
-- **One pool set.** HTTP handlers and jobs use the *same* DB/cache/MQ pools —
-  no double the connections, no lifecycle surprises.
-- **Correct shutdown.** Pools are closed once (`app.Shutdown`), after both the
-  HTTP server and the scheduler have stopped.
-- **Independent contexts.** Each request runs in `ModeHTTP`; each job run gets a
-  fresh context in `ModeCron`. They never share request state.
+## ทำไมใช้ `App` ตัวเดียว
 
-## Shutdown order matters
+- **pool ชุดเดียว** HTTP handler กับ job ใช้ pool ของ DB/cache/MQ *ชุดเดียวกัน* —
+  connection ไม่เพิ่มเป็นสองเท่า และ lifecycle ไม่มีเรื่องให้แปลกใจ
+- **shutdown ถูกต้อง** pool ปิดครั้งเดียว (`app.Shutdown`) หลังจากทั้ง HTTP server
+  และ scheduler หยุดแล้ว
+- **context แยกกัน** แต่ละ request รันใน `ModeHTTP` ส่วน job แต่ละ run ได้ context ใหม่
+  ใน `ModeCron` ไม่มีทางใช้ state ของ request ร่วมกัน
 
-1. `e.Shutdown(ctx)` — stop taking new requests, let in-flight ones finish.
-2. `sc.Stop()` — stop scheduling; running jobs are allowed to complete.
-3. `app.Shutdown(ctx)` — close DB/cache/MQ pools **last**, once nothing uses them.
+<a id="shutdown-order-matters"></a>
 
-The 15-second timeout bounds the whole drain; tune it to your longest expected
-request/job.
+## ลำดับการ shutdown มีผล
 
-## Alternative: separate API and worker processes
+1. `e.Shutdown(ctx)` — หยุดรับ request ใหม่ ปล่อยให้ตัวที่ค้างอยู่ทำจนจบ
+2. `sc.Stop()` — หยุดตั้งเวลา job ที่กำลังรันอยู่ทำต่อจนเสร็จได้
+3. `app.Shutdown(ctx)` — ปิด pool ของ DB/cache/MQ เป็นอย่าง **สุดท้าย** เมื่อไม่มีอะไรใช้แล้ว
 
-For independent scaling (many API replicas, few workers) run the **same binary**
-in two modes and deploy them separately:
+timeout 15 วินาทีเป็นเพดานของการ drain ทั้งหมด ปรับให้เข้ากับ request/job
+ที่คาดว่านานที่สุดของ service
+
+<a id="alternative-separate-api-and-worker-processes"></a>
+
+## อีกทางเลือก: แยก process ของ API กับ worker
+
+ถ้าต้อง scale แยกกัน (API หลาย replica, worker ไม่กี่ตัว) ให้รัน **binary เดียวกัน**
+ในสองโหมด แล้ว deploy แยกกัน:
 
 ```go
 func main() {
@@ -151,32 +164,33 @@ func main() {
 }
 ```
 
-- `APP_ROLE=worker` → only the scheduler runs (no HTTP port).
-- default / `APP_ROLE=api` → only HTTP.
-- Same codebase and `App` wiring; pick per deployment.
+- `APP_ROLE=worker` → รันแค่ scheduler (ไม่เปิด port HTTP)
+- default / `APP_ROLE=api` → รันแค่ HTTP
+- codebase และการประกอบ `App` เหมือนเดิม เลือกเอาตาม deployment
 
-Use the combined process (first example) for small services; split into API +
-worker roles when you need to scale or isolate them.
+service เล็กใช้แบบรวม process (ตัวอย่างแรก) ถ้าต้อง scale หรือแยกสองฝั่งออกจากกัน
+ให้แบ่งเป็น role ของ API กับ worker
 
 ## Notes
 
-- `core.StartHTTPServer(e, env)` is the **HTTP-only** starter: it drains on
-  SIGINT/SIGTERM and then closes the pools itself. A combined service needs the
-  `run()` loop above instead, because the scheduler has to stop *between* those
-  two steps.
-- A panicking job never crashes the scheduler — it becomes a logged error
-  (see [scheduler.md](./scheduler.md)). A panicking HTTP handler becomes a 500.
-- Want only one instance in a cluster to run a job? Wrap the work in
-  `core.WithLock(c.Cache(), "job:nightly", time.Minute, ...)` — the lock expires,
-  so an instance that crashes mid-job does not block the next tick
-  (see [Locks](./cache-locks.md)). Jobs that go through the runner get this from
-  their definition instead: `MaxConcurrent: 1` plus a runner built with
-  `core.WithJobLimiter(lim)`, where `lim` comes from `core.NewRedisLimiter(app)`
-  and counts slots in redis rather than per process (see
-  [Cluster-wide concurrency limits](./jobs-running.md#cluster-wide-limits)).
+- `core.StartHTTPServer(e, env)` เป็นตัว start สำหรับ **HTTP อย่างเดียว**: มัน drain เมื่อได้
+  SIGINT/SIGTERM แล้วปิด pool เอง service แบบรวมต้องใช้ `run()` ข้างบนแทน
+  เพราะ scheduler ต้องหยุด *ระหว่าง* สองขั้นนั้น
+- job ที่ panic ไม่มีวันทำให้ scheduler ล้ม — จะกลายเป็น error ที่ถูก log ไว้
+  (ดู [scheduler.md](./scheduler.md)) ส่วน HTTP handler ที่ panic จะกลายเป็น 500
+- ถ้าอยากให้มีแค่ instance เดียวใน cluster ที่รัน job ให้ครอบงานด้วย
+  `core.WithLock(c.Cache(), "job:nightly", time.Minute, ...)` — lock มีวันหมดอายุ
+  instance ที่ crash กลาง job จึงไม่ขวาง tick ถัดไป
+  (ดู [Locks](./cache-locks.md)) ส่วน job ที่ผ่าน runner ได้เรื่องนี้จาก definition ของมันแทน:
+  ใช้ `MaxConcurrent: 1` คู่กับ runner ที่สร้างด้วย
+  `core.WithJobLimiter(lim)` โดย `lim` มาจาก `core.NewRedisLimiter(app)`
+  ซึ่งนับ slot ใน redis ไม่ใช่นับแยกในแต่ละ process (ดู
+  [จำกัดจำนวนที่รันพร้อมกันทั้ง cluster](./jobs-running.md#cluster-wide-limits))
 
-## See also
+<a id="see-also"></a>
 
-- [Lifecycle & roles](./lifecycle.md) — bootstrap, the `api`/`worker`/`all` split,
-  and the shutdown sequence in full
-- [Deployment](./deployment.md) — replicas per role, probes, grace periods
+## อ่านต่อ
+
+- [Lifecycle & roles](./lifecycle.md) — bootstrap, การแยก `api`/`worker`/`all`
+  และลำดับการ shutdown แบบเต็ม
+- [Deployment](./deployment.md) — จำนวน replica ต่อ role, probe, grace period

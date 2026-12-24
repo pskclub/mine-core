@@ -60,6 +60,11 @@ type HTTPOptions struct {
 	ReadHeaderTimeout time.Duration
 	WriteTimeout      time.Duration
 	IdleTimeout       time.Duration
+
+	// Bind changes how request bodies are read by BindOnly and
+	// BindWithValidate, for the whole server. The zero value is the default;
+	// see BindOptions, and BindWith for a single route or group.
+	Bind BindOptions
 }
 
 // requestLogEnabled resolves whether the access line is written: the option
@@ -164,6 +169,10 @@ func NewHTTPServer(app *App, opts *HTTPOptions) *Server {
 		cors.AllowHeaders = opts.AllowHeaders
 	}
 	e.Use(middleware.CORSWithConfig(cors))
+
+	if opts.Bind != (BindOptions{}) {
+		e.Use(BindWith(opts.Bind))
+	}
 
 	// last, so it sits closest to the handler and its rejection is still logged
 	// and traced like any other response

@@ -1,17 +1,18 @@
-# Testing repository code
+# ทดสอบโค้ดที่ใช้ repository
 
-Three levels, and most code wants the middle one.
+มีสามระดับ และโค้ดส่วนใหญ่เหมาะกับระดับกลาง
 
-| Level | Backend | Proves |
+| ระดับ | Backend | พิสูจน์อะไร |
 |---|---|---|
-| substitute the interface | none | the *logic* around the query |
-| run the query | sqlite in memory | the query compiles and returns what you expect |
-| run the query | real postgres + real migrations | the schema, constraints and dialect agree |
+| แทนที่ interface | ไม่มี | *logic* ที่อยู่รอบ query |
+| รัน query | sqlite ใน memory | query compile ผ่านและคืนผลตามที่คาด |
+| รัน query | postgres จริง + migration จริง | schema, constraint และ dialect ตรงกัน |
 
-## Substituting the repository
+<a id="substituting-the-repository"></a>
 
-`Reader[M]` and `Writer[M]` exist so a service can be tested with no database at
-all:
+## แทนที่ repository ด้วยของปลอม
+
+`Reader[M]` กับ `Writer[M]` มีไว้เพื่อให้ test service ได้โดยไม่ต้องมี database เลย:
 
 ```go
 type Users interface {
@@ -50,17 +51,18 @@ func TestSuspendIsIdempotent(t *testing.T) {
 }
 ```
 
-**Embedding the interface rather than implementing it** is the trick worth
-keeping: a method the test does not implement panics, loudly, instead of
-returning a zero value that makes an assertion pass for the wrong reason.
+**embed interface แทนที่จะ implement ให้ครบ** คือเทคนิคที่ควรจำไปใช้: method ที่ test ไม่ได้ implement
+จะ panic ให้เห็นชัดๆ แทนที่จะคืน zero value แล้วทำให้ assertion ผ่านด้วยเหตุผลที่ผิด
 
-Use this for branching logic, error mapping and guard clauses. Do **not** use it
-to test the query itself — a fake cannot tell you whether the SQL is right.
+ใช้วิธีนี้กับ logic ที่แตกแขนง การแปลง error และ guard clause **อย่า** ใช้ test ตัว query เอง
+เพราะ fake บอกไม่ได้ว่า SQL ถูกหรือเปล่า
 
-## Running against sqlite
+<a id="running-against-sqlite"></a>
 
-The fast suite. `coretest` builds an `App` with an in-memory database, so the
-whole repository path runs for real:
+## รันกับ sqlite
+
+ชุดที่เร็ว `coretest` สร้าง `App` ที่มี database ใน memory ให้
+เส้นทางของ repository จึงรันจริงทั้งเส้น:
 
 ```go
 func TestFindsActiveUsers(t *testing.T) {
@@ -78,28 +80,32 @@ func TestFindsActiveUsers(t *testing.T) {
 }
 ```
 
-Every test gets its own database, so nothing has to be cleaned up between them
-and tests can run in parallel. See
-[Testing: Database](./testing-database.md) for the exact options and how the
-schema is built.
+แต่ละ test ได้ database ของตัวเอง จึงไม่ต้องล้างอะไรระหว่าง test และรันแบบ parallel ได้
+ดู [Testing: Database](./testing-database.md) เรื่อง option ทั้งหมดและวิธีสร้าง schema
 
-### What sqlite will not catch
+<a id="what-sqlite-will-not-catch"></a>
 
-⚠️ sqlite has no partial indexes, no `ILIKE`, no UUID type, and `AutoMigrate`
-builds the schema from your **structs** rather than from your migrations. A suite
-that only ever sees sqlite passes on constraints postgres rejects.
+### สิ่งที่ sqlite จับไม่ได้
 
-| Written for postgres | On sqlite |
+::: warning
+sqlite ไม่มี `ILIKE` ไม่มี type UUID และ `AutoMigrate` สร้าง schema จาก **struct** ไม่ใช่จาก migration
+index หรือ constraint ที่เขียนไว้แค่ในไฟล์ migration จึงไม่มีอยู่ในเทสเลย ชุด test ที่เคยรันกับ sqlite อย่างเดียว
+จะผ่านทั้งที่ postgres ปฏิเสธเพราะผิด constraint
+:::
+
+| เขียนไว้สำหรับ postgres | บน sqlite |
 |---|---|
-| `ILIKE` | a syntax error |
-| partial unique index | silently skipped by `AutoMigrate` |
-| `now() AT TIME ZONE` | not a function |
-| `ON CONFLICT … WHERE` | different support |
-| `FOR UPDATE` | accepted and meaningless — writers are serialised anyway |
+| `ILIKE` | syntax error ใช้ [scope `Search`](./repository-recipes.md#reusable-scopes-worth-having) ที่รันได้ทั้งคู่ |
+| partial unique index | sqlite รองรับ แต่ `AutoMigrate` สร้างให้เฉพาะเมื่อประกาศไว้ใน tag เช่น `gorm:"uniqueIndex:users_email_live,where:deleted_at IS NULL"` ตัวที่อยู่แค่ใน migration จะหายไปเงียบๆ |
+| `now() AT TIME ZONE` | ไม่มี function นี้ |
+| `ON CONFLICT (…) WHERE …` | ใช้ได้ แต่ต้องมี partial index ที่ตรงกันอยู่จริง (ดูแถวบน) |
+| `FOR UPDATE` | รับไว้แต่ไม่มีความหมาย เพราะ writer ต้องต่อแถวทีละรายอยู่แล้ว |
 
-So: sqlite for the loop you run while writing code, postgres before you push.
+สรุปคือใช้ sqlite ในรอบที่รันระหว่างเขียนโค้ด และรันกับ postgres ก่อน push
 
-## Running against postgres
+<a id="running-against-postgres"></a>
+
+## รันกับ postgres
 
 ```sh
 make test-integration
@@ -114,22 +120,23 @@ func options(extra ...coretest.Option) []coretest.Option {
 }
 ```
 
-`WithMigrations` is what makes the postgres round worth running: it applies the
-**same SQL production runs**, so a constraint your code violates fails here
-rather than in staging. Without it you are testing a schema nobody deploys.
+`WithMigrations` คือสิ่งที่ทำให้รอบ postgres คุ้มที่จะรัน เพราะมันใช้
+**SQL ชุดเดียวกับที่ production รัน** ถ้าโค้ดผิด constraint ก็จะพังตรงนี้ ไม่ใช่ไปพังที่ staging
+ถ้าไม่ใส่ เท่ากับกำลัง test schema ที่ไม่มีใคร deploy
 
-Anything that must be tested on postgres:
+สิ่งที่ต้อง test บน postgres:
 
-- unique and check constraints, and the error your code maps them to
-- partial indexes and soft-delete uniqueness
-- `ILIKE`, full-text search, window functions, CTEs
-- `FOR UPDATE` and anything about concurrent writers
-- migrations themselves
+- unique constraint และ check constraint รวมถึง error ที่โค้ดแปลงออกมา
+- partial index และการห้ามค่าซ้ำเมื่อใช้ soft delete
+- `ILIKE`, full-text search, window function, CTE
+- `FOR UPDATE` และทุกเรื่องที่เกี่ยวกับหลาย writer พร้อมกัน
+- ตัว migration เอง
 
-## Testing a transaction
+<a id="testing-a-transaction"></a>
 
-The two things worth asserting are that it **commits everything** and that it
-**rolls back everything**:
+## ทดสอบ transaction
+
+มีสองเรื่องที่ควร assert คือ **commit ครบทุกอย่าง** และ **rollback ครบทุกอย่าง**:
 
 ```go
 func TestTransferRollsBackOnFailure(t *testing.T) {
@@ -152,9 +159,8 @@ func TestTransferRollsBackOnFailure(t *testing.T) {
 }
 ```
 
-The failure this catches is the common one: a write that used `ctx.DB()` instead
-of `tx` and therefore survived the rollback. It only shows up when you assert on
-the *other* tables, not just the one that failed.
+test นี้จับความผิดพลาดที่เจอบ่อย: มีการเขียนที่ใช้ `ctx.DB()` แทน `tx` จึงรอดจาก rollback ไปได้
+จะเห็นก็ต่อเมื่อ assert ที่ตาราง *อื่น* ด้วย ไม่ใช่แค่ตารางที่พัง
 
 ```go
 func TestTransferCommits(t *testing.T) {
@@ -173,8 +179,8 @@ func TestTransferCommits(t *testing.T) {
 
 ### Concurrency
 
-Lock behaviour needs postgres — sqlite serialises writers, so a test for
-`FOR UPDATE` passes there whether or not the lock is taken:
+พฤติกรรมของ lock ต้อง test กับ postgres เพราะ sqlite ให้ writer ทำทีละราย
+test ของ `FOR UPDATE` จึงผ่านบน sqlite ไม่ว่าจะได้ lock จริงหรือไม่:
 
 ```go
 //go:build integration
@@ -206,26 +212,26 @@ func TestConcurrentWithdrawalsDoNotOverdraw(t *testing.T) {
 }
 ```
 
-That test fails loudly on a read-decide-write implementation and passes on one
-that puts the condition in the statement — see
-[Check-then-act](./repository-recipes.md#check-then-act-without-the-race).
+test นี้พังให้เห็นชัดกับโค้ดที่อ่าน ตัดสินใจ แล้วค่อยเขียน และผ่านกับโค้ดที่ใส่เงื่อนไขไว้ใน statement
+ดู [Check-then-act](./repository-recipes.md#check-then-act-without-the-race)
 
-## Asserting on the queries, not the rows
+<a id="asserting-on-the-queries-not-the-rows"></a>
 
-Sometimes the thing under test is *how many* queries ran — an N+1 regression.
-Turn the SQL log on and count it:
+## Assert ที่จำนวน query ไม่ใช่ที่ row
+
+บางครั้งสิ่งที่ต้อง test คือมี query รันไป *กี่ครั้ง* เช่น กันไม่ให้ N+1 กลับมา
+ให้เปิด SQL log แล้วนับ:
 
 ```sh
 APP_DB_LOG_LEVEL=info go test -run TestListOrders -v ./...
 ```
 
-There is no assertion helper for this; reading the log once when you write the
-endpoint, and again when it gets slow, catches almost everything. See
-[Query logging](./database-logging.md).
+เรื่องนี้ไม่มี helper สำหรับ assert ให้ แค่อ่าน log หนึ่งครั้งตอนเขียน endpoint
+และอีกครั้งตอนที่มันเริ่มช้า ก็จับได้เกือบทั้งหมด ดู [Query logging](./database-logging.md)
 
 ## Seeding
 
-Keep it boring and explicit. A helper that inserts and fails the test is enough:
+ทำให้เรียบง่ายและตรงไปตรงมา helper ที่ insert แล้วสั่งให้ test fail เมื่อมี error ก็พอแล้ว:
 
 ```go
 func seed[T core.IModel](t *testing.T, ctx core.IContext, rows ...T) {
@@ -236,6 +242,5 @@ func seed[T core.IModel](t *testing.T, ctx core.IContext, rows ...T) {
 }
 ```
 
-Shared fixtures that every test depends on become the thing nobody dares change.
-Prefer each test creating exactly the rows it asserts on — see
-[Fixtures](./testing-fixtures.md).
+fixture กลางที่ทุก test พึ่งพา สุดท้ายจะกลายเป็นของที่ไม่มีใครกล้าแก้
+ให้แต่ละ test สร้างเฉพาะ row ที่ตัวเอง assert จะดีกว่า ดู [Fixtures](./testing-fixtures.md)

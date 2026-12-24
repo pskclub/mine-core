@@ -1,9 +1,9 @@
 # Queries (driver layer)
 
-`core.IMongoDB` is a set of helpers over the official driver: filters are
-`bson.M`, results decode into your structs, and errors come back as
-`core.IError`. It is what [`mongorepo`](./mongo-repository.md) is built on, and
-what to use when a query does not fit a repository.
+`core.IMongoDB` คือชุด helper เหนือ driver ตัวทางการ filter เป็น `bson.M`
+ผลลัพธ์ decode ลง struct ให้ และ error กลับมาเป็น `core.IError`
+[`mongorepo`](./mongo-repository.md) สร้างอยู่บนชั้นนี้ และเป็นตัวที่ควรใช้เมื่อ query
+ไม่เข้ากับ repository
 
 ```go
 import "go.mongodb.org/mongo-driver/v2/bson"
@@ -36,31 +36,34 @@ var statuses []string
 err = m.Distinct(&statuses, "users", "status", nil)  // nil filter = everything
 ```
 
-`Count` runs a real count and is exact. `EstimatedCount` reads collection
-metadata — instant, and approximate right after a bulk write. Use it for "about
-how many documents are there", never for a total the caller will do arithmetic
-on. `MongoPaginate` picks between the two for you — see below.
+`Count` นับจริงและได้ค่าที่แม่นยำ ส่วน `EstimatedCount` อ่าน metadata ของ collection ได้คำตอบทันที
+แต่เป็นค่าประมาณในช่วงหลัง bulk write ใหม่ๆ ใช้กับคำถามว่า "มี document อยู่ประมาณเท่าไหร่"
+อย่าใช้กับยอดรวมที่ผู้เรียกจะเอาไปคำนวณต่อ `MongoPaginate` เลือกระหว่างสองตัวนี้ให้เอง
+ดูด้านล่าง
 
-### Find options
+<a id="find-options"></a>
 
-| Field | What it does |
+### option ของการ find
+
+| Field | ทำอะไร |
 |---|---|
-| `Sort` | `[]string`, `-` prefix for descending — the same shape as `PageOptions.OrderBy` |
-| `Limit` / `Skip` | the page |
-| `Projection` | passed to the driver as-is, so the full projection language works |
-| `Hint` | force an index when the planner picks the wrong one |
-| `Collation` | how strings compare — the way to get a case-insensitive query that can still use an index |
-| `MaxTime` | bounds the query **on the server**, so a slow one is killed there |
-| `BatchSize` | documents per round trip |
+| `Sort` | `[]string` นำหน้าด้วย `-` คือเรียงจากมากไปน้อย รูปแบบเดียวกับ `PageOptions.OrderBy` |
+| `Limit` / `Skip` | หน้าที่ต้องการ |
+| `Projection` | ส่งให้ driver ตามเดิม จึงใช้ภาษา projection ได้ครบ |
+| `Hint` | บังคับใช้ index เมื่อ planner เลือกผิดตัว |
+| `Collation` | วิธีเทียบ string เป็นทางที่ทำให้ query แบบไม่สนตัวพิมพ์เล็กใหญ่ยังใช้ index ได้ |
+| `MaxTime` | จำกัดเวลา query **ที่ฝั่ง server** ตัวที่ช้าจึงถูก kill ที่นั่น |
+| `BatchSize` | จำนวน document ต่อหนึ่ง round trip |
 
-`Collation` deserves the attention. A case-insensitive search written as a regex
-(`{"$regex": "^ann", "$options": "i"}`) cannot use an index; the same query with
-a case-insensitive collation can.
+ตัวที่ควรสนใจคือ `Collation` การค้นหาแบบไม่สนตัวพิมพ์เล็กใหญ่ที่เขียนเป็น regex
+(`{"$regex": "^ann", "$options": "i"}`) ใช้ index ไม่ได้ แต่ query เดียวกันที่ใช้ collation
+แบบไม่สนตัวพิมพ์เล็กใหญ่ใช้ได้
 
-### Large result sets
+<a id="large-result-sets"></a>
 
-`Find` without a `Limit` reads the whole result set into memory. Pass one, page,
-or stream:
+### ผลลัพธ์ก้อนใหญ่
+
+`Find` ที่ไม่มี `Limit` อ่านผลลัพธ์ทั้งหมดเข้า memory ให้จำกัดจำนวน แบ่งหน้า หรือ stream:
 
 ```go
 // page — one query for the items, one for the total
@@ -88,20 +91,22 @@ for cur.Next(m.Context()) {
         return err
     }
 }
-return ctx.NewError(cur.Err(), errmsgs.DBError)
+if err := cur.Err(); err != nil {
+    return ctx.NewError(err, errmsgs.DBError)
+}
+return nil
 ```
 
-`MongoPaginate` counts with `Count` when the filter narrows anything, and with
-`EstimatedCount` when it does not (`nil`, `bson.M{}`, `bson.D{}`). Counting a
-whole collection walks it — on a large one that is the slowest part of the first
-page, and the metadata already knows the number. The price is a `Total` that can
-drift after an unclean shutdown, or on a sharded collection still holding
-orphans. If a caller needs an exact unfiltered total, call `m.Count(collection,
-nil)` and build the `Page` with `core.NewPage`.
+`MongoPaginate` นับด้วย `Count` เมื่อ filter ทำให้ขอบเขตแคบลง และใช้ `EstimatedCount`
+เมื่อไม่ได้กรองอะไร (`nil`, `bson.M{}`, `bson.D{}`) การนับทั้ง collection คือการเดินอ่านทั้งหมด
+ถ้า collection ใหญ่ นี่คือส่วนที่ช้าที่สุดของหน้าแรก ทั้งที่ metadata รู้ตัวเลขอยู่แล้ว
+สิ่งที่ต้องแลกคือ `Total` อาจคลาดเคลื่อนได้หลังจาก server ปิดตัวแบบไม่สมบูรณ์
+หรือบน collection ที่ shard ไว้และยังมี orphan ค้างอยู่
+ถ้าผู้เรียกต้องการยอดรวมแบบไม่กรองที่แม่นยำ ให้เรียก `m.Count(collection,
+nil)` แล้วประกอบ `Page` เองด้วย `core.NewPage`
 
-A cursor is a server-side resource. `defer cur.Close(...)`, and pass
-`m.Context()` — a cursor iterated on a different context can outlive, or leak
-out of, the operation that owns it.
+cursor เป็น resource ที่ค้างอยู่ฝั่ง server ให้ `defer cur.Close(...)` และส่ง `m.Context()` เข้าไป
+เพราะ cursor ที่วนอ่านด้วย context อื่นอาจอยู่นานกว่า operation ที่เป็นเจ้าของ หรือหลุดออกไปจากมันได้
 
 ## Writing
 
@@ -130,9 +135,9 @@ n, err := m.DeleteOne("users", core.MongoByID(id))
 n, err = m.DeleteMany("users", bson.M{"status": "stale"})
 ```
 
-An update takes **operators**, not a document. `bson.M{"name": "bob"}` without a
-`$set` is a replace in disguise, and the driver rejects it — which is better than
-what happens with `ReplaceOne`, where the missing fields are simply gone.
+update รับ **operator** ไม่ใช่ document `bson.M{"name": "bob"}` ที่ไม่มี `$set`
+ก็คือการแทนที่ทั้งตัวแบบแฝงมา และ driver จะไม่รับ ซึ่งยังดีกว่าสิ่งที่เกิดกับ `ReplaceOne`
+เพราะตัวนั้น field ที่ไม่ได้ใส่มาจะหายไปเลย
 
 ```go
 type MongoUpdateResult struct {
@@ -143,27 +148,28 @@ type MongoUpdateResult struct {
 }
 ```
 
-`Matched > 0 && Modified == 0` means the document was found and already had those
-values. That is a successful no-op, not a failure — and telling it apart from
-"no such document" is why writes return a result rather than only an error.
+`Matched > 0 && Modified == 0` แปลว่าเจอ document แล้ว และมันมีค่าเหล่านั้นอยู่ก่อนแล้ว
+คือสำเร็จโดยไม่มีอะไรต้องเปลี่ยน ไม่ใช่ความล้มเหลว ที่การเขียนคืนผลลัพธ์กลับมา ไม่ใช่แค่ error
+ก็เพื่อให้แยกกรณีนี้ออกจาก "ไม่มี document นั้น" ได้
 
 ### Duplicate keys
 
-A collision with a unique index comes back as a **409** wrapping
-`core.ErrDuplicateKey` — the "this email is already registered" case, which is an
-answer rather than a server error:
+การชน unique index กลับมาเป็น **409** ที่ wrap `core.ErrDuplicateKey` เช่นกรณี
+"email นี้ลงทะเบียนไปแล้ว" ซึ่งเป็นคำตอบ ไม่ใช่ server error:
 
 ```go
 if _, err := m.InsertOne("users", user); errors.Is(err, core.ErrDuplicateKey) {
-    return c.NewError(err, errmsgs.EmailAlreadyExists)
+    return c.NewError(err, emsgs.EmailAlreadyExists)
 }
 ```
 
-## Atomic find-and-modify
+<a id="atomic-find-and-modify"></a>
 
-A `Find` followed by an `Update` is a race: two workers can read the same
-document and both decide they own it. `FindOneAndUpdate` does both in one
-operation, so exactly one wins:
+## หาและแก้แบบ atomic
+
+`Find` แล้วตามด้วย `Update` คือ race: worker สองตัวอ่าน document เดียวกันได้
+แล้วต่างคนต่างคิดว่าตัวเองเป็นเจ้าของ `FindOneAndUpdate` ทำทั้งสองอย่างใน operation เดียว
+จึงมีผู้ชนะแค่ตัวเดียวเสมอ:
 
 ```go
 var job Job
@@ -179,15 +185,14 @@ if errors.Is(err, core.ErrDocumentNotFound) {
 }
 ```
 
-`ReturnNew` defaults to **false** — Mongo's own default, which decodes the
-document as it was *before*. That is what you want when the old value is the
-thing being claimed, and a surprise otherwise.
+`ReturnNew` มี default เป็น **false** ซึ่งเป็น default ของ Mongo เอง คือ decode document
+ในสภาพ*ก่อน*แก้ ตรงกับที่ต้องการเมื่อค่าเดิมคือสิ่งที่กำลังจอง แต่ในกรณีอื่นจะทำให้แปลกใจ
 
-`FindOneAndReplace` and `FindOneAndDelete` are the same shape.
+`FindOneAndReplace` และ `FindOneAndDelete` หน้าตาเดียวกัน
 
 ## Bulk writes
 
-Many different operations in one round trip:
+หลาย operation ที่ต่างกัน ใน round trip เดียว:
 
 ```go
 res, err := m.BulkWrite("users", []mongo.WriteModel{
@@ -201,14 +206,14 @@ res, err := m.BulkWrite("users", []mongo.WriteModel{
 res.Inserted, res.Modified, res.Deleted, res.Upserted
 ```
 
-`ordered: true` stops at the first failure; `false` runs the rest and reports
-what failed. Unordered is faster and is the right default for independent
-operations — a single bad document should not abandon the other nine hundred.
+`ordered: true` หยุดที่ตัวแรกที่ fail ส่วน `false` รันตัวที่เหลือต่อแล้วรายงานว่าตัวไหน fail
+แบบ unordered เร็วกว่า และเป็น default ที่เหมาะกับ operation ที่ไม่ขึ้นต่อกัน
+document เสียตัวเดียวไม่ควรทำให้อีกเก้าร้อยตัวถูกทิ้งไปด้วย
 
 ## Object ids
 
-A filter built from a hex **string** instead of an `ObjectID` matches nothing,
-silently. It is the most common Mongo bug there is, and two helpers prevent it:
+filter ที่สร้างจาก hex **string** แทนที่จะเป็น `ObjectID` จะไม่ตรงกับอะไรเลย และไม่มีอะไรบอก
+เป็น bug ของ Mongo ที่พบบ่อยที่สุด มี helper สองตัวไว้ป้องกัน:
 
 ```go
 core.MongoByID(id)                    // bson.M{"_id": ObjectID(id)}, or the raw
@@ -216,23 +221,24 @@ core.MongoByID(id)                    // bson.M{"_id": ObjectID(id)}, or the raw
 oid, err := core.MongoObjectID(id)    // parse explicitly; 400 INVALID_ID if not hex
 ```
 
-`MongoByID` falls back to the raw string when the value is not a valid hex id, so
-a collection keyed by ULIDs or slugs works the same way.
+`MongoByID` จะใช้ string ตามเดิมเมื่อค่านั้นไม่ใช่ hex id ที่ถูกต้อง collection
+ที่ใช้ ULID หรือ slug เป็น key จึงทำงานแบบเดียวกัน
 
-## Anything else
+<a id="anything-else"></a>
+
+## อย่างอื่นนอกเหนือจากนี้
 
 ```go
 coll := m.Collection("users")                  // *mongo.Collection
 cur, err := coll.Watch(m.Context(), pipeline)  // change streams, GridFS, raw bulk
 ```
 
-Use `m.Context()` with it — inside a `Transaction` that is the session's context,
-and a driver call made on any other context silently lands outside the
-transaction.
+ใช้ `m.Context()` คู่กับมันเสมอ ข้างใน `Transaction` ตัวนี้คือ context ของ session ถ้าเรียก driver
+ด้วย context อื่น คำสั่งนั้นจะหลุดไปอยู่นอก transaction เงียบๆ
 
 ## Next
 
 - [Aggregation](./mongo-aggregation.md)
 - [Indexes & change streams](./mongo-indexes.md)
 - [Transactions](./mongo-transactions.md)
-- [The repository](./mongo-repository.md) — the typed layer over all of this
+- [Repository](./mongo-repository.md) — ชั้นที่มี type ซึ่งครอบทั้งหมดนี้อีกที

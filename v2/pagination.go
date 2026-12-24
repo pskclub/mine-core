@@ -35,6 +35,26 @@ type PageOptions struct {
 	OrderBy []string
 }
 
+// DefaultOrder supplies an order for a request that asked for none. Without one
+// the database returns rows in any order it likes, and a row can show up on two
+// pages or on none.
+//
+//	page, err := notes.Pagination(opts.DefaultOrder("created_at desc", "id desc"))
+//
+// End with a unique column: rows that tie on the first one have no order between
+// them either. The receiver is not changed and may be nil.
+func (o *PageOptions) DefaultOrder(order ...string) *PageOptions {
+	if o == nil {
+		return &PageOptions{OrderBy: order}
+	}
+	if len(o.OrderBy) > 0 {
+		return o
+	}
+	out := *o
+	out.OrderBy = order
+	return &out
+}
+
 // Page is a generic paginated result.
 type Page[T any] struct {
 	Items   []T      `json:"items"`

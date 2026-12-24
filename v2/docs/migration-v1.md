@@ -72,8 +72,10 @@ ctx := app.NewContext(context.Background(), core.ModeCron)   // เมื่อ�
 | `consts.ContextType` | `core.Mode` (`ModeHTTP`, `ModeCron`, `ModeMQ`, `ModeTest`) |
 | เขียน graceful shutdown เอง | `core.NewRunner(app, RunHTTP(...), RunJobs(...))` |
 
-⚠️ `ctx.Close()` ที่หลงเหลืออยู่คือบั๊กที่ v2 แก้ — ใน v1 มันปิด pool ที่ใช้ร่วมกัน
+::: warning
+`ctx.Close()` ที่หลงเหลืออยู่คือบั๊กที่ v2 แก้ — ใน v1 มันปิด pool ที่ใช้ร่วมกัน
 ทุก request ถ้าเจอในโค้ดที่กำลังย้าย ให้ลบทิ้ง ไม่ต้องหาอะไรมาแทน
+:::
 
 ## 3. HTTP layer
 
@@ -101,8 +103,10 @@ core.StartHTTPServer(e, env)      // หรือ core.NewRunner(app, core.RunHT
 | bind + validate แยกกัน | `c.BindWithValidate(&req)` |
 | paging เขียนเอง | `c.GetPageOptions()` / `GetPageOptionsWithAllowed(...)` |
 
-⚠️ route ต้องลงทะเบียนผ่าน `e.GET/POST/...` ของ `core.Server` — ที่ผ่าน `e.Echo.GET(...)`
+::: warning
+route ต้องลงทะเบียนผ่าน `e.GET/POST/...` ของ `core.Server` — ที่ผ่าน `e.Echo.GET(...)`
 ตรงๆ จะไม่ได้ `IHTTPContext` ดู [HTTP Layer](./http.md)
+:::
 
 ## 4. Validation
 
@@ -169,8 +173,9 @@ ctx.AddJob(ctx.Job().Every(1).Day().At("02:00"), func(c core.ICronjobContext) er
 ctx.Start()
 
 // v2 — JobFunc signature เดิม ความหมายใหม่
+bangkok, _ := time.LoadLocation("Asia/Bangkok")
 reg := core.NewJobRegistry()
-_ = reg.Register(core.JobDef{Name: "nightly-report", Schedule: core.Cron("0 2 * * *")},
+_ = reg.Register(core.JobDef{Name: "nightly-report", Schedule: core.CronIn(bangkok, "0 2 * * *")},
     func(c core.ICronjobContext) error { ... })
 
 runner := core.NewJobRunner(app, reg)
@@ -191,7 +196,9 @@ cancel, replay และหน้า admin — ดู [Jobs](./jobs.md)
 - job ที่แตะเงิน ควรตั้ง `Replayable: core.BoolPtr(false)`
 - ถ้าต้องการประวัติที่อยู่รอด restart ให้ใช้ [jobstore](./jobs-store.md) ตั้งแต่แรก
 
-⚠️ **`CronjobContextOptions.TimeLocation` ย้ายเป็น `WithSchedulerLocation`**
+::: warning
+**`CronjobContextOptions.TimeLocation` ย้ายเป็น `WithSchedulerLocation`**
+:::
 
 ```go
 // v1
@@ -266,6 +273,47 @@ ctx := coretest.NewContext(t, coretest.WithAutoMigrate(&models.User{}))
 | `ctx.WinRM()` | **ไม่มีใน v2** | service ที่ใช้จริงต้องคุยกันก่อนย้าย |
 | `abci_context.go` | **ไม่มีใน v2** | เช่นเดียวกัน |
 
+<a id="changes-the-compiler-does-not-show"></a>
+
+## สิ่งที่เปลี่ยนโดย compiler ไม่บอก
+
+ห้าข้อนี้ compile ผ่านและเทสส่วนใหญ่ก็ผ่าน แต่ production ทำงานไม่เหมือนเดิม ไล่ดูก่อน deploy ครั้งแรก
+
+**1. client ปิดหน้าแล้ว งานหยุดตาม** context ของ request ผูกไปถึง query, cache และ call ขาออกทุกตัว พอ client
+ตัดการเชื่อมต่อ query ที่ค้างอยู่ถูกยกเลิกและตอบ `499 REQUEST_CANCELED` goroutine ที่เปิดไว้ใน handler แล้วใช้
+`ctx` ตัวเดิมก็ล้มทันทีที่ response ออกไป
+
+```go
+// ❌ เมลไม่ออก เพราะ ctx จบไปพร้อม response
+go sendWelcome(ctx, user)
+
+// ✅ ให้เป็น job หรือปลดการยกเลิกออกก่อน
+runner.Trigger(ctx, "welcome-mail", WelcomeParams{UserID: user.ID})
+```
+
+หาด้วย `grep -rnE "go (func|[a-zA-Z.]+\()" --include=*.go .` แล้วดู
+[งานที่ต้องทำต่อหลัง request จบ](./context.md#work-that-outlives-the-request)
+
+**2. IP ของ client กลายเป็น IP ของ load balancer** echo v5 ไม่เชื่อ `X-Forwarded-For` เองแล้ว `c.RealIP()` จึงคืน
+address ของ proxy กระทบ audit log, whitelist และ rate limit ตั้งตอนสร้าง server:
+
+```go
+e := core.NewHTTPServer(app, nil)
+e.IPExtractor = echo.ExtractIPFromXFFHeader()   // เชื่อเฉพาะ hop ที่เป็น private network
+```
+
+หาด้วย `grep -rn "RealIP()" --include=*.go .`
+
+**3. body ใหญ่กว่า 10 MB ได้ 413** ทุก route มีเพดานตั้งต้น route ที่รับไฟล์ต้องตั้งเอง:
+`e.POST("/files", h.Upload, core.BodyLimit(50<<20))` ([ขนาดของ body](./http.md#ขนาดของ-body))
+
+**4. POST ที่ไม่บอก `Content-Type` ได้ 415** client เก่าที่ส่ง JSON มาโดยไม่มี header จะเริ่มโดนปฏิเสธ ถ้าแก้ที่
+client ไม่ได้ ใช้ `HTTPOptions{Bind: core.BindOptions{AssumeJSON: true}}`
+([BindOptions](./http.md#bindoptions-—-for-clients-that-predate-the-header))
+
+**5. `SENTRY_DSN` ที่ผิดรูปทำให้ start ไม่ขึ้น** `NewApp` คืน error `sentry: init` แทนที่จะเงียบแล้วไม่ส่งอะไรเลย
+environment ที่ไม่ใช้ Sentry ให้ปล่อยว่าง อย่าใส่ค่าหลอกอย่าง `none`
+
 ## กับดักที่เจอบ่อยตอนย้าย
 
 - **ลืมลบ `defer ctx.Close()`** — v2 ไม่มีเมธอดนี้ compile ไม่ผ่าน แต่ที่เจอจริงคือคนไป
@@ -290,4 +338,5 @@ ctx := coretest.NewContext(t, coretest.WithAutoMigrate(&models.User{}))
 - [ ] endpoint ที่มี validation ถูกยิงทดสอบด้วยค่าที่ผิด แล้วได้ `fields` กลับมาถูก
 - [ ] job ที่เคยเป็น cron รันได้ทั้งจาก schedule และจาก `Trigger`
 - [ ] consumer กลับมาทำงานเองหลัง restart broker
-- [ ] อ่าน [Deployment](./deployment.md) แล้วตั้ง drain timeout ให้ต่ำกว่า grace period
+- [ ] ไล่ครบทั้งห้าข้อใน [สิ่งที่เปลี่ยนโดย compiler ไม่บอก](#changes-the-compiler-does-not-show)
+- [ ] อ่าน [Deployment](./deployment.md) แล้วตั้งเวลาปิดให้ต่ำกว่า grace period

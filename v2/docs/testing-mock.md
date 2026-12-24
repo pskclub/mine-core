@@ -34,7 +34,7 @@ ctx := coretest.NewContext(t,
 capability ที่สลับได้: `WithCache`, `WithMQ`, `WithRequester`, `WithMongo`,
 `WithLogger`, `WithSentry`
 
-**capability ที่ไม่ได้ตั้ง ไม่เคยคืน `nil`** — ได้ handle ที่ปิดอยู่แทน: `ctx.MQ()`, `ctx.Storage()`,
+**capability ที่ไม่ได้ตั้ง ไม่เคยคืน `nil`** (ยกเว้น `ctx.DBS(name)` ที่ไม่ได้ลงทะเบียน) — ได้ handle ที่ปิดอยู่แทน: `ctx.MQ()`, `ctx.Storage()`,
 `ctx.DBMongo()` คืนตัวที่ทุก call fail ด้วย `*_DISABLED` บอกว่าขาด config อะไร (fail loudly)
 ส่วน `ctx.Cache()` คืน handle ที่อ่าน miss และเขียนทิ้ง (degrade เงียบ) โค้ดจึงไม่ต้องเช็ค `nil`
 และเทสได้ทั้งสองทางโดยไม่ต้องปลอมอะไรเลย — ถ้าอยากรู้ว่าตั้งไว้หรือไม่ใช้ `Enabled()`:

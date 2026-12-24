@@ -1,18 +1,20 @@
 # Recipes
 
-Complete, copyable shapes for the things a service actually does with a
-repository. Every example compiles against the API on the previous pages.
+ตัวอย่างสมบูรณ์ที่ copy ไปใช้ได้ สำหรับงานที่ service ทำกับ repository จริงๆ
+ทุกตัวอย่าง compile ผ่านกับ API ในหน้าก่อนๆ
 
-## A list endpoint
+<a id="a-list-endpoint"></a>
 
-Filter, search, sort and page, with the tenant scope in one place:
+## Endpoint ที่คืน list
+
+กรอง ค้นหา เรียง และแบ่งหน้า โดยขอบเขตของ tenant อยู่ที่เดียว:
 
 ```go
 func ListOrders(c core.IHTTPContext) error {
     opts := c.GetPageOptionsWithAllowed("created_at", "total", "status")
 
     repo := repository.New[Order](c).
-        Scopes(OfTenant(c.GetUser().TenantID)).
+        Scopes(scopes.OfTenant(c.GetUser().Data["tenant_id"])).
         Preload("User")
 
     if status := c.QueryParam("status"); status != "" {
@@ -22,15 +24,11 @@ func ListOrders(c core.IHTTPContext) error {
         repo = repo.Where("created_at >= ?", from)
     }
     if opts.Q != "" {
-        like := "%" + opts.Q + "%"
         repo = repo.Joins("JOIN users ON users.id = orders.user_id").
-            Where("users.name ILIKE ? OR users.email ILIKE ?", like, like)
-    }
-    if len(opts.OrderBy) == 0 {
-        repo = repo.Order("created_at desc")     // the endpoint's default
+            Scopes(scopes.Search(opts.Q, "users.name", "users.email"))
     }
 
-    page, err := repo.Pagination(opts)
+    page, err := repo.Pagination(opts.DefaultOrder("orders.created_at desc", "orders.id desc"))
     if err != nil {
         return err
     }
@@ -38,24 +36,28 @@ func ListOrders(c core.IHTTPContext) error {
 }
 ```
 
-Four things worth copying: the tenant scope is a
-[scope](./repository-queries.md#scopes) rather than a `Where` somebody can
-forget, `order_by` is [allowlisted](./database-pagination.md#allowlisting-what-can-be-sorted),
-filters are appended conditionally to the same chain, and the default ordering is
-only applied when the caller did not ask for one.
+`scopes.OfTenant` กับ `scopes.Search` อยู่ใน[ท้ายหน้านี้](#reusable-scopes-worth-having) ส่วน `ContextUser`
+ไม่มี field ของ tenant ให้เก็บใน `Data` ตั้งแต่[ตอนตรวจ token](./auth.md#claim-mapping)
 
-## Get one, with a 404
+มีสี่เรื่องที่ควรเอาไปใช้ตาม: ขอบเขตของ tenant เป็น [scope](./repository-queries.md#scopes)
+ไม่ใช่ `Where` ที่ใครสักคนลืมใส่ได้, `order_by` ผ่าน
+[allowlist](./database-pagination.md#allowlisting-what-can-be-sorted), เงื่อนไขกรองต่อเข้า chain เดิม
+เฉพาะเมื่อมีค่าส่งมา และการเรียงตั้งต้นมีผลเฉพาะเมื่อผู้เรียกไม่ได้ขอลำดับมาเอง
+
+<a id="get-one-with-a-404"></a>
+
+## ดึงรายการเดียว ไม่เจอตอบ 404
 
 ```go
 func GetOrder(c core.IHTTPContext) error {
     order, err := repository.New[Order](c).
-        Scopes(OfTenant(c.GetUser().TenantID)).
+        Scopes(scopes.OfTenant(c.GetUser().Data["tenant_id"])).
         Preload("Items").
         FindOne("id = ?", c.Param("id"))
 
     switch {
     case errors.Is(err, errmsgs.NotFound):
-        return c.NewError(err, errmsgs.OrderNotFound)
+        return c.NewError(err, emsgs.OrderNotFound)
     case err != nil:
         return err
     }
@@ -63,88 +65,138 @@ func GetOrder(c core.IHTTPContext) error {
 }
 ```
 
-The tenant scope is in the **query**, not in a check after it. An order that
-belongs to another tenant then comes back as a 404 rather than a 403 — which is
-also the right answer, because a 403 confirms the id exists.
+ขอบเขตของ tenant อยู่ใน **query** ไม่ใช่การเช็กทีหลัง order ของ tenant อื่นจึงได้ 404
+ไม่ใช่ 403 และนั่นก็เป็นคำตอบที่ถูกด้วย เพราะ 403 เท่ากับยืนยันว่ามี id นี้อยู่
 
-## Create, with a uniqueness answer
+<a id="create-with-a-uniqueness-answer"></a>
+
+## สร้างข้อมูล พร้อมตอบเมื่อค่าซ้ำ
 
 ```go
+type CreateUserRequest struct {
+    Email *string `json:"email"`
+    Name  *string `json:"name"`
+}
+
+func (r *CreateUserRequest) Valid(ctx core.IContext) core.IError {
+    v := valid.New(ctx)
+    v.Str("email", r.Email).Trim().Lower().Required().Email().Unique("users", "email")
+    v.Str("name", r.Name).Trim().Required().Length(1, 120)
+    return v.Error()
+}
+
 func CreateUser(c core.IHTTPContext) error {
-    var body struct {
-        Email string `json:"email" validate:"required,email"`
-        Name  string `json:"name"  validate:"required"`
-    }
-    if err := c.BindWithValidate(&body); err != nil {
-        return err
+    var req CreateUserRequest
+    if err := c.BindWithValidate(&req); err != nil {
+        return err                                          // 400 พร้อม fields
     }
 
-    u := User{ID: utils.NewUUID(), Email: body.Email, Name: body.Name, Status: "active"}
+    u := User{ID: utils.NewUUID(), Email: *req.Email, Name: *req.Name, Status: "active"}
 
     if err := repository.New[User](c).Create(&u); err != nil {
-        if isUniqueViolation(err) {
-            return c.NewError(err, errmsgs.EmailAlreadyExists)   // 409
+        if repository.IsUniqueViolation(err) {              // แพ้ race: มีคนใช้อีเมลนี้ก่อนเสี้ยววินาที
+            return c.NewError(err, emsgs.EmailAlreadyExists)    // 409
         }
-        return err
+        return c.NewError(err, err)
     }
     return c.JSON(http.StatusCreated, u)
 }
+```
 
-func isUniqueViolation(err error) bool {
-    var pgErr *pgconn.PgError
-    if errors.As(err, &pgErr) {
-        return pgErr.Code == "23505"
+`Unique` ใน `Valid` ทำให้คำตอบดีในกรณีทั่วไป แต่ตัวที่บังคับจริงคือ unique index ใน database การเช็กก่อนแล้วค่อย
+insert แพ้ race และเมื่อมีคนสมัครพร้อมกัน race นี้ไม่ใช่แค่เรื่องในทฤษฎี
+
+<a id="duplicate-key-as-a-field-error"></a>
+
+### เปลี่ยน 409 ให้เป็น error ของ field
+
+ถ้าหน้าจออ่าน `fields.email` อย่างเดียว ให้คนที่แพ้ race ได้คำตอบหน้าตาเดียวกับที่ `Unique` ตอบ:
+
+```go
+// duplicateField ตอบ 400 INVALID_PARAMS + fields.<field>.code = UNIQUE เมื่อชน unique index
+// ส่วน error อื่นส่งต่อตามเดิม
+func duplicateField(ctx core.IContext, err core.IError, field string) core.IError {
+    if !repository.IsUniqueViolation(err) {
+        return ctx.NewError(err, err)
     }
-    return false
+    v := valid.New(ctx)
+    v.Must(field, "UNIQUE", false)
+    return v.Error()
 }
 ```
 
-The unique index is what enforces it; the error is how you find out. A
-check-then-insert loses the race, and under concurrent signups that race is not
-theoretical.
+```go
+if err := repository.New[User](c).Create(&u); err != nil {
+    return duplicateField(c, err, "email")
+}
+```
 
-## Partial update from a PATCH
+ถ้าตารางมี unique index หลายตัว ถามได้ว่า [ชนที่ constraint ไหน](./repository-writes.md#which-constraint-refused-it)
+ทั้งเรื่องพร้อม test อยู่ใน[ค่าซ้ำตอบเป็น error รายช่องเสมอ](../examples/recipes/unique-violation/README.md)
+
+<a id="partial-update-from-a-patch"></a>
+
+## แก้บางส่วนจาก PATCH
 
 ```go
+type UpdateUserRequest struct {
+    Name   *string `json:"name"`
+    Status *string `json:"status"`
+}
+
+func (r *UpdateUserRequest) Valid(ctx core.IContext) core.IError {
+    v := valid.New(ctx)
+    // NotBlank: ไม่ส่งมา = ผ่าน, ส่ง "" มา = 400 ถ้าไม่มีมัน "" จะข้าม Length กับ In ไปเงียบๆ
+    v.Str("name", r.Name).NotBlank().Length(1, 120)
+    v.Str("status", r.Status).NotBlank().In("active", "suspended")
+    return v.Error()
+}
+
 func UpdateUser(c core.IHTTPContext) error {
-    var body struct {
-        Name   *string `json:"name"`
-        Status *string `json:"status" validate:"omitempty,oneof=active suspended"`
-    }
-    if err := c.BindWithValidate(&body); err != nil {
+    var req UpdateUserRequest
+    if err := c.BindWithValidate(&req); err != nil {
         return err
     }
 
     fields := map[string]any{}
-    if body.Name != nil {
-        fields["name"] = *body.Name
+    if req.Name != nil {
+        fields["name"] = *req.Name
     }
-    if body.Status != nil {
-        fields["status"] = *body.Status
+    if req.Status != nil {
+        fields["status"] = *req.Status
     }
     if len(fields) == 0 {
-        return c.NewError(nil, errmsgs.BadRequest)
+        // บอกด้วยว่าต้องส่งอะไร "bad request" เฉยๆ ไม่ช่วยให้แก้ได้
+        return errmsgs.BadRequest.WithMessage("send at least one of: name, status")
     }
 
     repo := repository.New[User](c).Where("id = ?", c.Param("id"))
     if err := repo.Updates(fields); err != nil {
-        return err
+        return c.NewError(err, err)
     }
 
-    updated, err := repo.FindOne()
+    updated, err := repo.FindOne()      // id ที่ไม่มีจริงได้ 404 จากตรงนี้ Updates ไม่ถือว่า 0 row เป็น error
     if err != nil {
-        return err
+        return c.NewError(err, err)
     }
     return c.JSON(http.StatusOK, updated)
 }
 ```
 
-**Pointers in the request struct** are what separate "not sent" from "sent as
-empty". A `string` field cannot express the difference, so `""` silently becomes
-"clear the name". A **map** in the update is what stops `Updates` skipping a zero
-value — see [Writing](./repository-writes.md#updating).
+::: warning
+**PATCH ต้องใช้ `NotBlank()`** rule ทุกตัวยกเว้น `Required`, `NotBlank` และ normalizer มองว่า `""` คือไม่ได้ส่ง
+`Length(1, 120)` จึงไม่กัน `{"name": ""}` แต่โค้ดที่เช็ก `req.Name != nil` จะเขียน `""` ลง database
+:::
 
-## Soft delete and restore
+**pointer ใน struct ของ request** คือตัวที่แยก "ไม่ได้ส่งมา" ออกจาก "ส่งมาเป็นค่าว่าง"
+field แบบ `string` บอกความต่างนี้ไม่ได้ `""` จึงกลายเป็น "ล้างชื่อทิ้ง" โดยไม่มีอะไรเตือน
+(`null` กับไม่ส่งมาให้ pointer เป็น nil เหมือนกัน จึงแยกสองอย่างนี้ไม่ออก)
+ส่วน **map** ตอน update คือตัวที่ทำให้ `Updates` ไม่ข้าม zero value
+ดู [Writing](./repository-writes.md#updating)
+
+<a id="soft-delete-and-restore"></a>
+
+## Soft delete และการกู้คืน
 
 ```go
 // delete
@@ -162,14 +214,16 @@ err = repository.New[Order](ctx).Unscoped().
 err = repository.New[Order](ctx).Where("id = ?", id).HardDelete()
 ```
 
-A soft-deleted row still occupies a unique index. If "the email is free again"
-after deletion, the index has to be partial:
+row ที่ soft delete ไปแล้วยังกินที่ใน unique index อยู่ ถ้าต้องการให้ "อีเมลนี้ใช้ใหม่ได้"
+หลังลบ index ต้องเป็นแบบ partial:
 
 ```sql
 CREATE UNIQUE INDEX users_email_live ON users (email) WHERE deleted_at IS NULL;
 ```
 
-## Check-then-act, without the race
+<a id="check-then-act-without-the-race"></a>
+
+## Check-then-act แบบไม่เกิด race
 
 ```go
 // ❌ two requests can both pass the check
@@ -179,22 +233,22 @@ if u.Credits >= n {
 }
 
 // ✅ the condition is in the statement, and the row count is the answer
-res := repo.Where("id = ? AND credits >= ?", id, n).
-    DB().Update("credits", gorm.Expr("credits - ?", n))
-if res.Error != nil {
-    return ctx.NewError(res.Error, errmsgs.DBError)
+touched, err := repo.Where("id = ? AND credits >= ?", id, n).
+    Affected().Update("credits", gorm.Expr("credits - ?", n))
+if err != nil {
+    return err
 }
-if res.RowsAffected == 0 {
-    return ctx.NewError(nil, errmsgs.InsufficientCredits)
+if touched == 0 {
+    return ctx.NewError(nil, emsgs.InsufficientCredits)
 }
 ```
 
-`RowsAffected` turns a conditional update into a compare-and-swap: exactly one
-concurrent caller sees `1`. It needs `DB()` because the repository's `Update`
-returns only an error — which is the right shape for the common case and not for
-this one.
+จำนวน row เปลี่ยน update แบบมีเงื่อนไขให้เป็น compare-and-swap: ในบรรดาผู้เรียกที่แย่ง credit ก้อนสุดท้ายพร้อมกัน
+จะมีรายเดียวเท่านั้นที่เห็น `1`
 
-## Bulk import
+<a id="bulk-import"></a>
+
+## Import ข้อมูลจำนวนมาก
 
 ```go
 func Import(ctx core.IContext, rows []User) core.IError {
@@ -213,19 +267,21 @@ func Import(ctx core.IContext, rows []User) core.IError {
 }
 ```
 
-For an import that should skip rows it has already seen, let the database decide:
+ถ้า import ต้องข้าม row ที่เคยเห็นแล้ว ให้ database เป็นคนตัดสิน:
 
 ```go
-err := repository.New[User](ctx).DB().
-    Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "email"}}, DoNothing: true}).
-    CreateInBatches(rows, 500).Error
+inserted, err := repository.New[User](ctx).CreateIfNotExistsInBatches(rows, 500, "email")
 ```
 
-Very large imports do **not** want one transaction: it holds locks for the whole
-run and a failure at row 900,000 discards everything. Commit per batch, record
-progress, and make the import resumable.
+ถ้าต้องแก้ row ที่มีอยู่แล้วด้วย ใช้ [Upsert](./repository-writes.md#upsert)
 
-## Streaming an export
+import ที่ใหญ่มาก **ไม่** ควรอยู่ใน transaction เดียว เพราะจะถือ lock ไว้ตลอดการรัน
+และถ้าพังที่ row 900,000 ก็ต้องทิ้งทั้งหมด ให้ commit ทีละ batch บันทึกความคืบหน้า
+และทำให้ import กลับมาทำต่อได้
+
+<a id="streaming-an-export"></a>
+
+## Export แบบ stream
 
 ```go
 func ExportOrders(ctx core.IContext, w io.Writer, tenantID string) core.IError {
@@ -235,7 +291,6 @@ func ExportOrders(ctx core.IContext, w io.Writer, tenantID string) core.IError {
     var batch []Order
     return repository.New[Order](ctx).
         Where("tenant_id = ?", tenantID).
-        Order("id").
         FindInBatches(&batch, 1000, func(tx *gorm.DB, _ int) error {
             for _, o := range batch {
                 if err := cw.Write([]string{o.ID, o.Status, fmt.Sprint(o.Total)}); err != nil {
@@ -248,12 +303,14 @@ func ExportOrders(ctx core.IContext, w io.Writer, tenantID string) core.IError {
 }
 ```
 
-Memory is bounded by the batch, not by the table. `Order("id")` matters: batching
-without a stable order can skip or repeat rows.
+memory ที่ใช้ขึ้นกับขนาด batch ไม่ใช่ขนาดตาราง และไม่ต้องใส่ `Order` เพราะ `FindInBatches`
+เดินตาม primary key ให้เอง การเรียงแบบอื่น[ทำให้ row หายหรือซ้ำ](./repository-queries.md#large-result-sets)
 
-## Latest N per group
+<a id="latest-n-per-group"></a>
 
-The one preloading cannot do. A window function can:
+## N รายการล่าสุดของแต่ละกลุ่ม
+
+เรื่องนี้ preload ทำไม่ได้ แต่ window function ทำได้:
 
 ```go
 type recentOrder struct {
@@ -274,22 +331,33 @@ err := repository.New[Order](ctx).Raw(&rows, `
     WHERE rn <= 5`, tenantID)
 ```
 
-Then group them in Go by `UserID`. One query, whatever the number of users.
+จากนั้นจัดกลุ่มใน Go ด้วย `UserID` ใช้ query เดียวไม่ว่าจะมี user กี่คน
 
-## Exists, cheaply
+<a id="exists-cheaply"></a>
+
+## เช็กว่ามีอยู่ไหมแบบไม่เปลือง
 
 ```go
 ok, err := repository.New[User](ctx).Where("email = ?", email).Exists()
 ```
 
-`Exists` is a `COUNT`, so it reads every matching row's index entry. When the
-answer only has to be "at least one", cap it:
+`Exists` คือ `COUNT` จึงต้องอ่าน index entry ของทุก row ที่ตรงเงื่อนไข กับ column ที่ unique ไม่มีอะไรต้องห่วง
+แต่ถ้าเงื่อนไขตรงได้เป็นแสน row และคำตอบที่ต้องการมีแค่ "มีอย่างน้อยหนึ่ง" ให้อ่านแถวเดียวแทน:
 
 ```go
-ok, err := repository.New[User](ctx).Where("email = ?", email).Limit(1).Exists()
+_, err := repository.New[Order](ctx).Select("id").Take("user_id = ?", userID)
+if err != nil && !errors.Is(err, errmsgs.NotFound) {
+    return ctx.NewError(err, err)
+}
+hasOrders := err == nil
 ```
 
-## Reusable scopes worth having
+`Limit(1).Exists()` ไม่ช่วย เพราะ `LIMIT` ใช้หลัง `count(*)` นับครบแล้ว
+([Counting](./repository-queries.md#counting))
+
+<a id="reusable-scopes-worth-having"></a>
+
+## Scope ที่ควรมีไว้ใช้ซ้ำ
 
 ```go
 package scopes
@@ -308,21 +376,23 @@ func CreatedBetween(from, to time.Time) func(*gorm.DB) *gorm.DB {
     }
 }
 
+// ให้ % และ _ ที่ผู้ใช้พิมพ์เป็นตัวอักษรธรรมดา ไม่ใช่ wildcard ใช้ ! เป็นตัว escape
+// เพราะ \ ต้องเขียนไม่เหมือนกันใน mysql กับ postgres
+var likeEscaper = strings.NewReplacer("!", "!!", "%", "!%", "_", "!_")
+
+// Search หาคำแบบไม่สนตัวพิมพ์ใน cols ตัวใดตัวหนึ่ง ใช้ได้ทั้ง postgres, mysql และ sqlite
 func Search(q string, cols ...string) func(*gorm.DB) *gorm.DB {
     return func(db *gorm.DB) *gorm.DB {
-        if q == "" {
+        q = strings.TrimSpace(q)
+        if q == "" || len(cols) == 0 {
             return db
         }
-        like := "%" + q + "%"
+        like := "%" + likeEscaper.Replace(q) + "%"
         conds := db.Session(&gorm.Session{NewDB: true})
-        for i, col := range cols {
-            if i == 0 {
-                conds = conds.Where(col+" ILIKE ?", like)
-            } else {
-                conds = conds.Or(col+" ILIKE ?", like)
-            }
+        for _, col := range cols {
+            conds = conds.Or("LOWER("+col+") LIKE LOWER(?) ESCAPE '!'", like)
         }
-        return db.Where(conds)
+        return db.Where(conds)      // วงเล็บครอบ OR ทั้งก้อน เงื่อนไข tenant จึงไม่หลุด
     }
 }
 ```
@@ -331,12 +401,18 @@ func Search(q string, cols ...string) func(*gorm.DB) *gorm.DB {
 repo.Scopes(scopes.Active, scopes.OfTenant(id), scopes.Search(q, "name", "email"))
 ```
 
-Column names in `Search` come from your code, never from the request — a scope
-that interpolates a caller-supplied column is an injection with extra steps.
+ที่ไม่ใช้ `ILIKE` เพราะมีแค่ postgres เทสที่รันบน sqlite จะเจอ syntax error ส่วน `LOWER(...) LIKE` ได้ผลเหมือนกัน
+ทั้งสองที่ (`LOWER` ของ sqlite ย่อเฉพาะ a-z ภาษาไทยไม่มีตัวพิมพ์ใหญ่เล็กจึงไม่กระทบ) ถ้าตารางใหญ่จนต้องมี index
+บน postgres ให้สร้าง trigram index บน `LOWER(name)` ให้ตรงกับที่ query เขียน
 
-## A service that is easy to test
+ชื่อ column ใน `Search` ต้องมาจากโค้ดของเราเอง ห้ามมาจาก request เด็ดขาด
+scope ที่เอาชื่อ column จากผู้เรียกไปต่อเข้า SQL ก็คือ injection ที่อ้อมกว่าเดิมนิดหน่อย
 
-Depend on the narrow interfaces, not on `*Repo[M]`:
+<a id="a-service-that-is-easy-to-test"></a>
+
+## Service ที่ test ง่าย
+
+ให้พึ่ง interface แคบๆ ไม่ใช่ `*Repo[M]`:
 
 ```go
 type Users interface {
@@ -360,22 +436,26 @@ func (s *UserService) Suspend(id string) core.IError {
     if u.Status == "suspended" {
         return nil                       // already done — not an error
     }
-    return s.users.Updates(map[string]any{"status": "suspended"})
+    // FindOne ไม่ได้ทิ้งเงื่อนไขไว้ใน s.users ต้องใส่ Where อีกครั้ง
+    return s.users.Where("id = ?", id).Updates(map[string]any{"status": "suspended"})
 }
 ```
 
-See [Repository testing](./repository-testing.md) for what to hand it in a test,
-and [Service errors](./service-errors.md) for the error values.
+ลืม `Where` แล้ว GORM ไม่ยอมแก้ทั้งตาราง แต่คืน 500 `DATABASE_ERROR` (`WHERE conditions required`)
 
-## Where the query belongs
+ดู [Repository testing](./repository-testing.md) ว่าใน test ควรส่งอะไรเข้าไปแทน
+และดู [Service errors](./service-errors.md) เรื่องค่า error
 
-| Put it | When |
+<a id="where-the-query-belongs"></a>
+
+## Query ควรอยู่ตรงไหน
+
+| วางไว้ที่ | เมื่อ |
 |---|---|
-| in the handler | it is one chain and the endpoint is the only caller |
-| in a service method | there is logic around the query, or two callers |
-| in a scope | the same condition appears in several queries |
-| in raw SQL | the shape does not fit the builder — a window, a CTE, a recursive query |
+| ใน handler | เป็น chain เดียว และ endpoint นี้เป็นผู้เรียกรายเดียว |
+| ใน method ของ service | มี logic รอบ query หรือมีผู้เรียกสองราย |
+| ใน scope | เงื่อนไขเดียวกันโผล่ในหลาย query |
+| ใน raw SQL | รูปแบบไม่เข้ากับ builder เช่น window, CTE, recursive query |
 
-What not to do is spread one entity's conditions across nine handlers. The first
-time a rule changes ("suspended users count as inactive"), the ones nobody
-remembered are the bug.
+สิ่งที่ไม่ควรทำคือกระจายเงื่อนไขของ entity เดียวไว้ใน handler เก้าตัว พอกติกาเปลี่ยนครั้งแรก
+("user ที่ถูกระงับให้นับว่าไม่ active") ตัวที่ไม่มีใครนึกถึงก็คือบั๊ก

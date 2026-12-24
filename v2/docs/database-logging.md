@@ -20,6 +20,7 @@ request ที่เป็นต้นเหตุได้เสมอ
 | `DB_LOG_LEVEL=info` | ทุก statement โดยไม่ต้องเปิด `LOG_LEVEL=debug` ทั้งระบบ |
 | `DB_LOG_LEVEL=warn` | เฉพาะ slow query กับ fail — **ใช้คู่กับ `LOG_LEVEL=debug` เมื่ออยาก debug flow แต่ไม่อยากจมกับ SELECT** |
 | `DB_LOG_LEVEL=silent` | **ปิดสนิท** ไม่เหลือแม้แต่ slow query หรือ query ที่ fail (`off` / `false` ก็ได้) |
+| `DB_LOG_HIDE_VALUES=true` | log statement แบบ placeholder ไม่แทนค่าจริงลงไป — ใช้ได้กับทุก level |
 
 เหตุผลที่ต้องแยก `DB_LOG_LEVEL` ออกจาก `LOG_LEVEL`: การเปิด debug เพื่ออ่าน flow เดียว
 ไม่ควรทำให้ทุก query ของ driver ท่วมจนหา flow นั้นไม่เจอ — เหมือนที่ MongoDB มี
@@ -43,12 +44,16 @@ db, _ := core.NewDatabase(env,
 | `WithDBLogLevel` | ตาม `LOG_LEVEL` / `DB_LOG_LEVEL` | อยากให้ connection นี้เงียบ (หรือดังกว่า) ตัวอื่น |
 | `WithSlowQuery` | `200ms` | workload ที่ 200ms เป็นเรื่องปกติ (report, batch) ไม่งั้น log จะเต็มไปด้วย "slow" ที่ไม่ได้ช้า |
 | `WithDBLogger` | logger จาก config | แยก SQL ออกไปอีก stream หนึ่ง |
+| `WithDBLogValues(false)` | แสดงค่า / ตาม `DB_LOG_HIDE_VALUES` | connection ไปยังฐานข้อมูลที่เก็บข้อมูลส่วนบุคคล |
 
 ## `ErrRecordNotFound` ไม่นับเป็น fail
 
 "ไม่เจอ" คือคำตอบ ไม่ใช่ error — ผู้เรียกเป็นคนตัดสินเองว่ามันคือ 404 หรือเรื่องปกติ
 ถ้ามันถูก log เป็น error ทุกครั้ง log ของ endpoint ที่ "เช็คก่อนว่ามีไหม" จะเต็มไปด้วย
 error ปลอมจนของจริงถูกกลบ
+
+query ที่ถูกยกเลิกเพราะ client ปิดหน้าไปก็เช่นกัน: เห็นเป็น `query canceled` ระดับ debug เมื่อ
+เปิดดูทุก statement เท่านั้น ไม่ใช่ `query failed`
 
 ## ใช้ยังไงตอน debug
 
@@ -63,8 +68,16 @@ APP_LOG_LEVEL=debug APP_DB_LOG_LEVEL=warn
 APP_DB_LOG_LEVEL=warn
 ```
 
-⚠️ `DB_LOG_LEVEL=info` จะพา **ค่า parameter** ไปอยู่ใน log ด้วย — รวมถึง email,
+::: warning
+`DB_LOG_LEVEL=info` จะพา **ค่า parameter** ไปอยู่ใน log ด้วย — รวมถึง email,
 เลขบัตร, token ที่อยู่ใน `WHERE` อย่าเปิดค้างไว้ใน production ที่ log ถูกเก็บยาว
+:::
+
+### ซ่อนค่าใน log
+
+ระดับ default ก็ไม่ได้ปลอดจากเรื่องนี้: slow query กับ query ที่ fail ก็พกค่าจริงไปด้วย service
+ที่ถือข้อมูลส่วนบุคคลควรตั้ง `DB_LOG_HIDE_VALUES=true` ค่าที่ถูก**ต่อ string** เข้าไปใน SQL เอง
+และข้อความ error ของ driver ยังเห็นได้อยู่
 
 ## ต่อไปกว่านั้น: trace และ metric
 

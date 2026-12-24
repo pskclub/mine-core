@@ -2,6 +2,7 @@ package core
 
 import (
 	"bytes"
+
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -162,6 +163,9 @@ func handlerName(h HandlerFunc) string {
 // query params (`query:` tag), and the body (JSON/XML/form/multipart, chosen by
 // Content-Type; `json:`/`xml:`/`form:` tags) — like echo, without validating.
 // Uploaded files are read via c.FormFile / c.MultipartForm.
+//
+// A struct also gets the headers it names (`header:` tag). A map cannot name
+// any, so it gets none.
 func (c *httpContext) BindOnly(payload any) IError {
 	if err := echo.BindPathValues(c.Context, payload); err != nil {
 		return bindError(err)
@@ -170,24 +174,50 @@ func (c *httpContext) BindOnly(payload any) IError {
 		return bindError(err)
 	}
 	// headers too (`header:` tag): the field-source labels already name them
-	// as a source, so a validation error on one is reported as "header"
-	if err := echo.BindHeaders(c.Context, payload); err != nil {
-		return bindError(err)
+	// as a source, so a validation error on one is reported as "header".
+	// Not into a map: with no tags to choose by, echo copies them all, and the
+	// caller's Authorization and Cookie end up wherever the payload is stored
+	if !bindsIntoMap(payload) {
+		if err := echo.BindHeaders(c.Context, payload); err != nil {
+			return bindError(err)
+		}
 	}
 	return c.bindBody(payload)
+}
+
+func bindsIntoMap(payload any) bool {
+	t := reflect.TypeOf(payload)
+	for t != nil && t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	return t != nil && t.Kind() == reflect.Map
 }
 
 // bindBody binds the request body. JSON is handled directly so type mismatches
 // produce a field-level error; other content types delegate to echo's binder.
 func (c *httpContext) bindBody(payload any) IError {
-	if c.Request().Body == nil || c.Request().ContentLength == 0 {
+	opts := bindOptionsOf(c.Context)
+	req := c.Request()
+	if req.Body == nil || req.ContentLength == 0 {
+		if opts.RequireBody && carriesBody(req.Method) {
+			return errInvalidJSON
+		}
 		return nil
 	}
-	ctype := c.Request().Header.Get(echo.HeaderContentType)
-	if strings.HasPrefix(ctype, echo.MIMEApplicationJSON) {
+
+	media := mediaType(req.Header.Get(echo.HeaderContentType))
+	if media == echo.MIMEApplicationJSON || (opts.AssumeJSON && (media == "" || media == echo.MIMETextPlain)) {
 		body, err := c.readBody()
 		if err != nil {
 			return err
+		}
+		if opts.RequireBody && len(bytes.TrimSpace(body)) == 0 {
+			return errInvalidJSON
+		}
+		if len(body) == 0 {
+			// a chunked request that turned out empty reads as an empty object,
+			// like one that declared no length
+			body = []byte("{}")
 		}
 		if uerr := json.Unmarshal(body, payload); uerr != nil {
 			return unmarshalError(uerr)
@@ -196,9 +226,70 @@ func (c *httpContext) bindBody(payload any) IError {
 	}
 	// form-urlencoded, multipart/form-data, XML → echo's binder
 	if err := echo.BindBody(c.Context, payload); err != nil {
-		return bindError(err)
+		return bodyBindError(err, media)
 	}
 	return nil
+}
+
+// mediaType is the part of a Content-Type before its parameters, lower-cased:
+// media types are case-insensitive (RFC 9110 §8.3.1), so "APPLICATION/JSON" is
+// JSON too.
+func mediaType(contentType string) string {
+	base, _, _ := strings.Cut(contentType, ";")
+	return strings.ToLower(strings.TrimSpace(base))
+}
+
+// carriesBody reports whether a request with method is expected to have a body,
+// so BindOptions.RequireBody does not refuse a GET that binds only its query.
+func carriesBody(method string) bool {
+	return method == http.MethodPost || method == http.MethodPut || method == http.MethodPatch
+}
+
+// BindOptions changes how BindOnly and BindWithValidate read a request body.
+// The zero value is the framework's default: the Content-Type decides how the
+// body is read, and an empty body binds as an empty object.
+//
+// Both switches exist for services whose clients were integrated before this
+// framework read the header — a JSON body sent with no Content-Type, or with
+// curl's text/plain, was read as JSON by the code they replaced, and refusing
+// it with 415 would break every such client at once. A new service should
+// leave them off.
+type BindOptions struct {
+	// AssumeJSON reads a body that declares no Content-Type, or text/plain, as
+	// JSON instead of refusing it with 415 UNSUPPORTED_MEDIA_TYPE. Forms, XML
+	// and multipart are still read by their own decoders.
+	AssumeJSON bool
+
+	// RequireBody refuses a POST, PUT or PATCH with an empty body as 400
+	// INVALID_JSON instead of binding it as {} — the client is then told its
+	// body is missing rather than given a REQUIRED for every field.
+	RequireBody bool
+}
+
+// bindOptionsContextKey is where the BindOptions in force for the current
+// request live. They are read when the body is bound, so a route's own
+// BindWith wins over the server's.
+const bindOptionsContextKey = "core.bind_options"
+
+// BindWith sets the BindOptions for the requests it handles. NewHTTPServer
+// installs one for the whole server from HTTPOptions.Bind; use this to give a
+// route or a group options of its own:
+//
+//	e.POST("/legacy/verify", h.Verify, core.BindWith(core.BindOptions{AssumeJSON: true}))
+func BindWith(opts BindOptions) echo.MiddlewareFunc {
+	return func(next echo.HandlerFunc) echo.HandlerFunc {
+		return func(c *echo.Context) error {
+			c.Set(bindOptionsContextKey, opts)
+			return next(c)
+		}
+	}
+}
+
+func bindOptionsOf(c *echo.Context) BindOptions {
+	if opts, ok := c.Get(bindOptionsContextKey).(BindOptions); ok {
+		return opts
+	}
+	return BindOptions{}
 }
 
 // BindWithValidate binds all request sources then runs payload.Valid(ctx).
@@ -215,15 +306,51 @@ func (c *httpContext) BindWithValidate(payload IValidateContext) IError {
 	return err
 }
 
-// bindError maps an echo bind failure to a 400 IError. The cause is kept: a body
-// cut off by the size limit fails the binder as malformed input, and only the
-// cause says it was actually too large.
+// bindError maps a failure to bind the path, the query or the headers to a 400
+// INVALID_PARAMS. The cause is kept for the log and for Sentry.
 func bindError(err error) IError {
 	var he *echo.HTTPError
 	if errors.As(err, &he) {
-		return New(he.Code, "INVALID_PARAMS", he.Message).WithCause(err)
+		return New(he.Code, "INVALID_PARAMS", statusMessage(he)).WithCause(err)
 	}
-	return New(http.StatusBadRequest, "INVALID_PARAMS", err.Error()).WithCause(err)
+	return New(http.StatusBadRequest, "INVALID_PARAMS", "Invalid parameters").WithCause(err)
+}
+
+// bodyBindError maps a failure of echo's body binder. The cause is kept: a body
+// cut off by the size limit fails the binder as malformed input, and only the
+// cause says it was actually too large (BodyLimit turns it into a 413).
+func bodyBindError(err error, media string) IError {
+	var he *echo.HTTPError
+	if errors.As(err, &he) && he.Code == http.StatusUnsupportedMediaType {
+		return New(http.StatusUnsupportedMediaType, "UNSUPPORTED_MEDIA_TYPE", unsupportedMediaMessage(media)).WithCause(err)
+	}
+	if errors.As(err, &he) && he.Code != http.StatusBadRequest {
+		return New(he.Code, "INVALID_BODY", statusMessage(he)).WithCause(err)
+	}
+	return New(http.StatusBadRequest, "INVALID_BODY", "The request body could not be read as "+media).WithCause(err)
+}
+
+// unsupportedMediaMessage tells the client what to send instead. echo's own
+// error for this carries no message at all, which reached clients as "".
+func unsupportedMediaMessage(media string) string {
+	const accepted = "send the body as application/json, application/xml, application/x-www-form-urlencoded or multipart/form-data"
+	if media == "" {
+		return "The request has no Content-Type: " + accepted
+	}
+	return "Content-Type " + media + " is not supported: " + accepted
+}
+
+// statusMessage is an echo error's message, or the status text when it has
+// none — echo's sentinel errors carry no message, and an empty one is useless
+// to a client.
+func statusMessage(he *echo.HTTPError) string {
+	if he.Message != "" {
+		return he.Message
+	}
+	if he.Code == http.StatusBadRequest {
+		return "Invalid parameters"
+	}
+	return http.StatusText(he.Code)
 }
 
 func (c *httpContext) readBody() ([]byte, IError) {
@@ -246,21 +373,68 @@ func (c *httpContext) readBody() ([]byte, IError) {
 	return body, nil
 }
 
+// errInvalidJSON is the answer to a body that is not JSON at all. A shared
+// value is safe: IError's builders return copies.
+var errInvalidJSON = New(http.StatusBadRequest, "INVALID_JSON", "Must be json format")
+
+// unmarshalError maps a JSON decoding failure. A value of the wrong type is
+// reported like any other validation failure — INVALID_PARAMS with the field,
+// in the shape the valid package renders — so a client handles one shape, not
+// two; the type is named as JSON names it, not as Go does, so a request
+// struct's name never reaches a client.
 func unmarshalError(err error) IError {
 	var typeErr *json.UnmarshalTypeError
-	if e, ok := err.(*json.UnmarshalTypeError); ok {
-		typeErr = e
+	if !errors.As(err, &typeErr) {
+		return errInvalidJSON
 	}
-	if typeErr != nil {
-		return New(http.StatusBadRequest, "INVALID_PARAMS", "invalid parameters").
-			WithFields(map[string]any{
-				typeErr.Field: map[string]string{
-					"code":    "INVALID_TYPE",
-					"message": fmt.Sprintf("The %s field must be %s", typeErr.Field, typeErr.Type.String()),
-				},
-			})
+	want := jsonKind(typeErr.Type)
+	if typeErr.Field == "" {
+		// the body itself is the wrong kind of value: there is no field to blame
+		return New(http.StatusBadRequest, "INVALID_JSON", "The request body must be "+want)
 	}
-	return New(http.StatusBadRequest, "INVALID_JSON", "Must be json format")
+	return New(http.StatusBadRequest, "INVALID_PARAMS", "Invalid parameters").
+		WithFields(map[string]any{
+			typeErr.Field: map[string]string{
+				"code":    "INVALID_TYPE",
+				"message": fmt.Sprintf("The %s field must be %s", typeErr.Field, want),
+				"in":      "body",
+			},
+		})
+}
+
+// jsonKind names the JSON value a Go type is decoded from, with its article:
+// "a string", "an object".
+func jsonKind(t reflect.Type) string {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t.Implements(textUnmarshalerType) || reflect.PointerTo(t).Implements(textUnmarshalerType) {
+		// time.Time, uuid.UUID and the like are written as strings
+		return "a string"
+	}
+	switch t.Kind() {
+	case reflect.String:
+		return "a string"
+	case reflect.Bool:
+		return "a boolean"
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return "an integer"
+	case reflect.Float32, reflect.Float64:
+		return "a number"
+	case reflect.Slice:
+		if t.Elem().Kind() == reflect.Uint8 {
+			// encoding/json reads []byte from a base64 string
+			return "a string"
+		}
+		return "an array"
+	case reflect.Array:
+		return "an array"
+	case reflect.Map, reflect.Struct:
+		return "an object"
+	default:
+		return "a valid value"
+	}
 }
 
 // GetPageOptions parses limit/page/q/order_by from the query string.

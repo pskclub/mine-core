@@ -67,9 +67,24 @@ type gormLogger struct {
 	log       ILogger
 	level     gormlogger.LogLevel
 	slowQuery time.Duration
+	// hideValues logs the statement with its placeholders instead of writing
+	// the bound values into it.
+	hideValues bool
 }
 
-var _ gormlogger.Interface = (*gormLogger)(nil)
+var (
+	_ gormlogger.Interface = (*gormLogger)(nil)
+	_ gorm.ParamsFilter    = (*gormLogger)(nil)
+)
+
+// ParamsFilter is asked by gorm for the values to write into a statement before
+// it is logged, by everything except Scan (see hideSQLValues).
+func (g *gormLogger) ParamsFilter(_ context.Context, sql string, params ...any) (string, []any) {
+	if g.hideValues {
+		return sql, nil
+	}
+	return sql, params
+}
 
 // NewGormLogger builds the gorm logger used by NewDatabase. Pass it to
 // gorm.Open directly when opening a connection by hand.
@@ -145,6 +160,12 @@ func (g *gormLogger) Trace(ctx context.Context, begin time.Time, fc func() (stri
 	}
 
 	switch {
+	// the request went away and took its query with it: the database did nothing
+	// wrong, so it is one more statement for whoever asked to see them all
+	case errors.Is(err, context.Canceled):
+		if g.level >= gormlogger.Info {
+			g.at(ctx).Debug("query canceled", fields...)
+		}
 	// "no rows" is an answer, not a failure — the caller decides what it means,
 	// so it must not show up as an error in the log.
 	case err != nil && !errors.Is(err, gorm.ErrRecordNotFound) && g.level >= gormlogger.Error:

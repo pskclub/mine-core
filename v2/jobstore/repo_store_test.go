@@ -126,6 +126,9 @@ func TestConformance_configuredDatabase(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = b.queue.Close() })
 	t.Run("store", func(t *testing.T) { runStoreConformance(t, b) })
+	// the store suite leaves queued runs behind, and the queue suite would be
+	// handed those: here, unlike in backends(), both share one table
+	require.NoError(t, app.NewContext(ctxT(t)).DB().Exec("DELETE FROM job_runs").Error)
 	t.Run("queue", func(t *testing.T) { runQueueConformance(t, b) })
 }
 

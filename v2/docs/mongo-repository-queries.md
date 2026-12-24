@@ -1,7 +1,6 @@
 # Repository: querying
 
-Everything on this page is chainable and copy-on-write. Nothing runs until a
-finisher.
+ทุกอย่างในหน้านี้ต่อ chain ได้และเป็น copy-on-write ยังไม่มีอะไรรันจนกว่าจะเรียก finisher
 
 ```go
 users := mongorepo.New[User](ctx)
@@ -33,23 +32,25 @@ users.Not(bson.M{"status": "banned"})
 users.Where(bson.M{"$expr": ...})  // anything else, as it is
 ```
 
-Conditions AND together, and two conditions on the **same field** become an
-explicit `$and` rather than the second silently replacing the first:
+เงื่อนไขทั้งหมดเชื่อมกันด้วย AND และถ้ามีสองเงื่อนไขบน **field เดียวกัน** จะกลายเป็น `$and` ชัดๆ
+ไม่ใช่ตัวที่สองทับตัวแรกไปเงียบๆ:
 
 ```go
 users.Gte("age", 18).Lte("age", 65)
 // → {"$and": [{"age": {"$gte": 18}}, {"age": {"$lte": 65}}]}
 ```
 
-`Search` escapes the term before building the regex, so a user typing `.*` gets
-a search for the literal characters rather than a scan of the collection. A
-hand-written `Regex` does not — escape it yourself, or use `Search`.
+`Search` escape คำค้นก่อนประกอบเป็น regex คนที่พิมพ์ `.*` เข้ามาจึงได้การค้นหาตัวอักษรนั้นจริงๆ
+ไม่ใช่การสแกนทั้ง collection ส่วน `Regex` ที่เขียนเองไม่ได้ escape ให้ ต้อง escape เอง
+หรือใช้ `Search` แทน
 
-## Nested fields and arrays
+<a id="nested-fields-and-arrays"></a>
 
-Mongo addresses anything inside a document with a dotted path, and every method
-that takes a field name takes one — filters, sorts, projections, updates,
-`Pluck`, index keys. Given:
+## field ที่ซ้อนกันและ array
+
+Mongo อ้างถึงทุกอย่างใน document ด้วย path ที่คั่นด้วยจุด และทุก method ที่รับชื่อ field
+ก็รับ path แบบนี้ ทั้ง filter, sort, projection, update, `Pluck` และ key ของ index
+สมมติว่ามี struct แบบนี้:
 
 ```go
 type User struct {
@@ -81,10 +82,12 @@ users.Omit("profile.national_id")
 users.Update("profile.city", "CNX")      // $set on the nested field only
 ```
 
-### The trap
+<a id="the-trap"></a>
 
-Two dotted conditions on the same array are satisfied by two **different**
-elements. `ElemMatch` demands that one element satisfy all of them:
+### จุดที่พลาดกันบ่อย
+
+เงื่อนไขแบบ path สองข้อบน array เดียวกัน เป็นจริงได้จาก element **คนละตัว**กัน
+ส่วน `ElemMatch` บังคับว่า element ตัวเดียวต้องผ่านครบทุกข้อ:
 
 ```go
 // matches a user whose items contain SKU "A-1" *and* (some other) item of qty 2
@@ -94,11 +97,10 @@ users.Eq("items.sku", "A-1").Eq("items.qty", 2)
 users.ElemMatch("items", bson.M{"sku": "A-1", "qty": 2})
 ```
 
-This is not a quirk of the repository — it is how Mongo matches arrays, and it is
-the single most common source of "the query returns documents that obviously do
-not match".
+เรื่องนี้ไม่ใช่ความเพี้ยนของ repository แต่เป็นวิธีที่ Mongo จับคู่ array และเป็นต้นเหตุ
+ที่พบบ่อยที่สุดของอาการ "query คืน document ที่เห็นชัดๆ ว่าไม่ตรงเงื่อนไข"
 
-Other array conditions:
+เงื่อนไขอื่นๆ ของ array:
 
 ```go
 users.HasAll("tags", "beta", "vip")   // contains every one of them
@@ -106,10 +108,12 @@ users.HasSize("tags", 3)              // exactly three elements
 users.HasField("profile.city", true)  // the path is present
 ```
 
-### Reading values out of arrays
+<a id="reading-values-out-of-arrays"></a>
 
-`Pluck` follows a path across arrays the way Mongo does — one value per element,
-flattened:
+### ดึงค่าออกจาก array
+
+`Pluck` เดินตาม path ข้าม array แบบเดียวกับ Mongo คือได้หนึ่งค่าต่อหนึ่ง element
+แล้วรวมเป็น list ชั้นเดียว:
 
 ```go
 var cities []string
@@ -119,9 +123,8 @@ var skus []string
 err = users.Pluck("items.sku", &skus)   // every sku of every matching user
 ```
 
-For anything shaped differently — the items themselves, one row per element,
-grouped or counted — unwind in a
-[pipeline](./mongo-repository-aggregation.md#unwinding):
+ถ้าอยากได้ผลลัพธ์รูปอื่น เช่น ตัว item เอง หนึ่งแถวต่อหนึ่ง element หรือแบบจัดกลุ่มหรือนับจำนวน
+ให้ unwind ใน [pipeline](./mongo-repository-aggregation.md#unwinding):
 
 ```go
 type itemRow struct {
@@ -147,11 +150,13 @@ users.Hint("email_1")           // force an index
 users.Options(core.MongoFindOptions{Collation: …, MaxTime: …})
 ```
 
-`Select` and `Omit` are the same `$project` from opposite ends — do not use both.
-A `Select` that leaves out a field returns it as its zero value, which matters if
-the struct is then written back with `Save`.
+`Select` กับ `Omit` คือ `$project` ตัวเดียวกันที่มองจากคนละด้าน อย่าใช้พร้อมกัน `Select`
+ที่ไม่ได้เลือก field ไหน field นั้นจะกลับมาเป็น zero value
+ซึ่งมีผลถ้าเอา struct นั้นไปเขียนกลับด้วย `Save`
 
-## Counting, plucking, paging, streaming
+<a id="counting-plucking-paging-streaming"></a>
+
+## นับ, ดึงค่า, แบ่งหน้า, stream
 
 ```go
 n, err := users.Eq("status", "active").Count()
@@ -171,9 +176,8 @@ err = users.Eq("status", "active").Each(func(u User) error {
 })
 ```
 
-The chain's `Sort` is the **default** ordering for `Pagination`; an `OrderBy` on
-the request wins over it. So an endpoint sets a sensible default and the caller
-can still change it:
+`Sort` ใน chain คือลำดับ **default** ของ `Pagination` ถ้า request ส่ง `OrderBy` มา ค่าใน request ชนะ
+endpoint จึงตั้ง default ที่เหมาะสมไว้ได้ โดยผู้เรียกยังเปลี่ยนเองได้:
 
 ```go
 page, err := users.Eq("tenant_id", id).
@@ -181,11 +185,12 @@ page, err := users.Eq("tenant_id", id).
     Pagination(c.GetPageOptionsWithAllowed("joined", "name"))
 ```
 
-`Each` streams with a cursor and holds one batch at a time, so an export over a
-million documents costs the same memory as one over a thousand. `FindAll` does
-not — it materialises everything.
+`Each` stream ด้วย cursor และถือข้อมูลทีละ batch export document หนึ่งล้านตัวจึงใช้ memory
+เท่ากับหนึ่งพันตัว ส่วน `FindAll` ไม่ใช่แบบนั้น มันโหลดทุกอย่างขึ้นมาทั้งหมด
 
-## Escape hatches
+<a id="escape-hatches"></a>
+
+## เมื่อต้องลงไปใต้ repository
 
 ```go
 users.Filter()          // the bson.M built so far
@@ -194,9 +199,8 @@ users.Collection()      // *mongo.Collection
 users.DB()              // core.IMongoDB
 ```
 
-`Filter()` is what lets a chain be reused by something that is not the repository
-— a `$lookup` sub-pipeline, a `Watch`, a raw driver call — so the conditions
-still live in one place:
+`Filter()` ทำให้สิ่งที่ไม่ใช่ repository เอา chain ไปใช้ต่อได้ เช่น sub-pipeline ของ `$lookup`,
+`Watch` หรือการเรียก driver ตรงๆ เงื่อนไขจึงยังอยู่ที่เดียว:
 
 ```go
 cur, err := users.Eq("status", "active").Collection().

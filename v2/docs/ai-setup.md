@@ -37,7 +37,9 @@ curl -s https://api.anthropic.com/v1/models \
 
 **สิ่งที่ใช้ได้ครบ:** streaming · structured output · tool use · vision & PDF · **prompt caching** (`CacheSystem: true`) · **reasoning** ทุกระดับ
 
-⚠️ **ไม่มี embedding API** — service ที่ generate ด้วย Claude ต้องตั้งฝั่ง embed เป็นเจ้าอื่น:
+::: warning
+**ไม่มี embedding API** — service ที่ generate ด้วย Claude ต้องตั้งฝั่ง embed เป็นเจ้าอื่น:
+:::
 
 ```sh
 APP_AI_PROVIDER=anthropic
@@ -74,7 +76,9 @@ curl -s https://api.openai.com/v1/models -H "Authorization: Bearer $KEY" \
 
 **สิ่งที่ใช้ได้:** streaming · structured output · tool use · vision · **reasoning** (`reasoning_effort`) · embeddings
 
-⚠️ **`LLMReasoningOff` ใช้ไม่ได้** — reasoning model ของ OpenAI คิดเสมอ ไม่มีปุ่มปิด จะได้ `LLM_UNSUPPORTED` แทนที่จะเงียบ ๆ ส่งไปแล้วบอกว่าปิดแล้ว
+::: warning
+**`LLMReasoningOff` ใช้ไม่ได้** — reasoning model ของ OpenAI คิดเสมอ ไม่มีปุ่มปิด จะได้ `LLM_UNSUPPORTED` แทนที่จะเงียบ ๆ ส่งไปแล้วบอกว่าปิดแล้ว
+:::
 
 ### Azure OpenAI
 
@@ -136,7 +140,9 @@ resp, err := core.LLM(ctx).Generate(core.LLMRequest{
 resp.Sources   // สิ่งที่คำตอบอ้างอิง — ต้องแสดงให้ผู้ใช้เห็น
 ```
 
-⚠️ ตั้ง `APP_AI_EMBED_DIMENSIONS` ให้ตรงกับคอลัมน์ — `gemini-embedding-001` คืน 3072 มิติถ้าไม่ขออย่างอื่น
+::: warning
+ตั้ง `APP_AI_EMBED_DIMENSIONS` ให้ตรงกับคอลัมน์ — `gemini-embedding-001` คืน 3072 มิติถ้าไม่ขออย่างอื่น
+:::
 
 ---
 
@@ -157,7 +163,9 @@ APP_AI_MODEL=llama3.2
 APP_AI_EMBED_MODEL=nomic-embed-text
 ```
 
-⚠️ **structured output อ่อนกว่าเจ้าใหญ่มาก** — ถ้า `llm.New[T]` พังบ่อยให้เปิด [`Lenient()`](./ai-typed.md#model-ที่-json-mode-ไม่แข็งแรง) และ **`Reasoning` ไม่รองรับ**
+::: warning
+**structured output อ่อนกว่าเจ้าใหญ่มาก** — ถ้า `llm.New[T]` พังบ่อยให้เปิด [`Lenient()`](./ai-typed.md#model-ที่-json-mode-ไม่แข็งแรง) และ **`Reasoning` ไม่รองรับ**
+:::
 
 ---
 
@@ -195,7 +203,9 @@ APP_AI_MODEL=<ชื่อที่ serve ไว้>
 
 ---
 
-## Vertex AI · Bedrock · Azure {#vertex-ai-bedrock-azure}
+<a id="vertex-ai-bedrock-azure"></a>
+
+## Vertex AI · Bedrock · Azure
 
 **ยังไม่ได้ต่อเข้า driver** เพราะต้องมี config เพิ่มคนละแบบ (project/location, region + SigV4, deployment + api-version) — เป็นงานที่ตั้งใจแยกไว้
 

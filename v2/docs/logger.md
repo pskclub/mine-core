@@ -1,12 +1,14 @@
 # Logger
 
-`core.ILogger` — same name/verbs as v1, backed by the standard library's
-`log/slog`. Structured logging with `msg, key, value, …` arguments.
+`core.ILogger` — ชื่อและ method เหมือน v1 ข้างใต้คือ `log/slog` ของ standard library
+เขียน structured log ด้วย argument แบบ `msg, key, value, …`
 
-## From a context (recommended)
+<a id="from-a-context-recommended"></a>
 
-`ctx.Log()` returns a logger that automatically tags each line with the request's
-`request_id` (and trace attributes when present):
+## หยิบจาก context (แนะนำ)
+
+`ctx.Log()` คืน logger ที่ติด `request_id` ของ request ให้ทุกบรรทัดเอง
+(รวม attribute ของ trace ถ้ามี):
 
 ```go
 ctx.Log().Info("user created", "user_id", id, "email", email)
@@ -61,11 +63,13 @@ ctx.Log().Error("charge failed", "err", err, "payload", req)
 > **ค่าที่ render ตัวเองได้จะไม่ถูกแตะ** — `error`, `fmt.Stringer`, `time.Time`
 > ยังใช้รูปแบบของตัวเอง เพราะมันตั้งใจไว้แล้วว่าจะให้อ่านยังไง
 
-⚠️ **field ที่อ่อนไหวข้างใน struct ถูก mask เฉพาะขาที่ออกไป Sentry** — scrubber
+::: warning
+**field ที่อ่อนไหวข้างใน struct ถูก mask เฉพาะขาที่ออกไป Sentry** — scrubber
 เดินเข้าไปใน JSON ของมัน ทำให้ `password`, `card_number`, `token` ที่ซ้อนอยู่
 กลายเป็น `[redacted]` แต่ **stdout พิมพ์ครบทุก field ตามที่สั่ง** เพราะ log ของ
 เครื่องตัวเองไม่ใช่การส่งข้อมูลออกนอก — ถ้า log pipeline ของคุณส่งต่อไปที่อื่น
 ต้องกรองที่ชั้นนั้นเอง หรืออย่าใส่ struct ที่มีความลับลงไปตั้งแต่แรก
+:::
 
 ## ทุกบรรทัดบอกว่าเขียนมาจากไฟล์ไหน บรรทัดที่เท่าไหร่
 
@@ -89,13 +93,13 @@ ctx.Log().Error("charge failed", "err", err, "payload", req)
 
 log ที่ core เขียนแทนคุณ — SQL ที่ repository สั่ง, mongo command, HTTP call ขาออก,
 LLM completion, และบรรทัด `request error` ตอน `ctx.NewError(...)` คืน 5xx — เคยชี้ที่
-ไฟล์ของ core เอง (`v2@v2.8.6/database_logger.go:155` เหมือนกันหมดทุก query ทุก service)
+ไฟล์ของ core เอง (`v2@v2.2.0/database_logger.go:155` เหมือนกันหมดทุก query ทุก service)
 ซึ่งไม่ตอบอะไรเลย ตอนนี้ทุกบรรทัดพวกนี้ชี้ที่ **บรรทัดในโค้ดคุณที่เป็นต้นเหตุ**:
 
 ```
 21:15:15.481 DEBUG query sql=SELECT * FROM "users" ... modules/user/repository.go:64
-21:15:15.502 ERROR GET api.corpusx.com/search 401 ... modules/juristic/service.go:118
-21:15:15.503 ERROR request error code=INTERNAL_SERVER_ERROR ... modules/juristic/service.go:121
+21:15:15.502 ERROR GET api.example.com/search 401 ... modules/company/service.go:118
+21:15:15.503 ERROR request error code=INTERNAL_SERVER_ERROR ... modules/company/service.go:121
 ```
 
 วิธีหา: เดินขึ้น stack ไปหาเฟรมแรกที่ **ไม่ใช่ machinery** — ไม่ใช่ mine-core, ไม่ใช่
@@ -115,8 +119,8 @@ handler จึงหายไปจาก stack และ `source` ของม�
 คำถาม "request นี้ใครเสิร์ฟ" ได้คือ field `handler` ซึ่งเก็บชื่อไว้ตอน register route:
 
 ```
-ERROR GET /juristics/corpusx/search 500 479ms INTERNAL_SERVER_ERROR
-      status=500 ... handler=juristic.(*CorpusXController).Search  v2/http_server.go:420
+ERROR GET /companies/search 500 479ms INTERNAL_SERVER_ERROR
+      status=500 ... handler=company.(*Controller).Search  v2/http_server.go:420
 ```
 
 เป็น **ชื่อ function ไม่ใช่ file:line** เพราะ route ส่วนใหญ่ register ด้วย method
@@ -159,10 +163,10 @@ type ILogger interface {
 
 ## Configuration
 
-| Env | Effect |
+| Env | ผล |
 |---|---|
 | `LOG_LEVEL` | `debug` / `info` / `warn` / `error` (default `info`) |
-| `LOG_SIMPLE` | `true` → human-readable text handler; otherwise JSON |
+| `LOG_SIMPLE` | `true` → text handler ที่คนอ่านง่าย นอกนั้นเป็น JSON |
 | `LOG_SOURCE` | `false` → ไม่ต้องแนบไฟล์:บรรทัดที่เขียน log (default `true`) |
 
 ```go
@@ -173,53 +177,47 @@ reqLog.Info("started")
 
 ## Output
 
-JSON handler (prod):
+JSON handler (ใช้บน prod):
 ```json
 {"time":"...","level":"INFO","source":"services/user.go:42","msg":"user created","user_id":"u1","request_id":"..."}
 ```
 
-Text handler (`LOG_SIMPLE=true`, dev) — coloured when the destination is a
-terminal:
+Text handler (`LOG_SIMPLE=true`, ใช้ตอน dev) — มีสีเมื่อปลายทางเป็น terminal:
 ```
 21:15:15.481 INFO  user created user_id=u1 request_id=IBVyeNJ... services/user.go:42
 ```
 
-The record's own fields come first, so the payload of a line starts at a
-predictable column; correlation ids (`request_id`, `trace_id`, `job`) trail at
-the end, where they are read only when tracing. Timestamps and keys are dimmed,
-the level is coloured, and anything under `err` / `cause` / `panic` is red.
+field ของบรรทัดนั้นเองมาก่อน เนื้อหาของแต่ละบรรทัดจึงเริ่มที่คอลัมน์ที่คาดเดาได้
+ส่วน correlation id (`request_id`, `trace_id`, `job`) อยู่ท้ายบรรทัด เพราะอ่านเฉพาะตอนไล่ trace
+เวลาและ key เป็นสีจาง level มีสี และทุกอย่างใต้ `err` / `cause` / `panic` เป็นสีแดง
 
 ### Colour
 
-| Signal | Result |
+| เงื่อนไข | ผล |
 |---|---|
-| `NO_COLOR` set (any value) | off — [no-color.org](https://no-color.org) |
-| `LOG_COLOR` set | exactly that |
-| otherwise | on when writing to a terminal |
+| ตั้ง `NO_COLOR` ไว้ (ค่าอะไรก็ได้) | ปิด — [no-color.org](https://no-color.org) |
+| ตั้ง `LOG_COLOR` ไว้ | ตามค่านั้น |
+| นอกเหนือจากนี้ | เปิดเมื่อเขียนลง terminal |
 
-Getting this wrong is worse than having no colour: escape codes in a redirected
-file or a log pipeline turn every line into noise. **JSON output is never
-coloured** — that mode exists for machines.
+ใส่สีผิดที่แย่กว่าไม่มีสีเลย: escape code ที่ไปอยู่ในไฟล์ที่ redirect หรือใน log pipeline
+ทำให้ทุกบรรทัดกลายเป็นขยะ **output แบบ JSON ไม่มีวันใส่สี** — โหมดนั้นมีไว้ให้เครื่องอ่าน
 
 ### SQL highlighting
 
-At `LOG_LEVEL=debug` every statement is logged (see
-[Database](./database-logging.md)). When colour is on, the `sql=` value is
-syntax-highlighted so the shape of a query is visible without reading it word by
-word:
+ที่ `LOG_LEVEL=debug` ทุก statement จะถูก log (ดู [Database](./database-logging.md))
+ถ้าเปิดสีอยู่ ค่าของ `sql=` จะมี syntax highlight ให้เห็นโครงของ query
+ได้โดยไม่ต้องอ่านทีละคำ:
 
-- **keywords** — bold blue (`SELECT`, `FROM`, `WHERE`, `JOIN`, `ORDER`, …)
-- **string literals** — green, including any SQL-looking text inside them
-- **numbers** — cyan
-- **identifiers** — left plain: they are the names you are scanning for, and
-  colouring them competes with the keywords
+- **keyword** — น้ำเงินตัวหนา (`SELECT`, `FROM`, `WHERE`, `JOIN`, `ORDER`, …)
+- **string literal** — เขียว รวมถึงข้อความข้างในที่หน้าตาเหมือน SQL
+- **ตัวเลข** — ฟ้า (cyan)
+- **identifier** — ไม่ใส่สี: มันคือชื่อที่กำลังกวาดตาหา ใส่สีแล้วจะไปแย่งความเด่นกับ keyword
 
-Only escape codes are added. Strip them and the statement is character-for-character
-what the database received, so a query can still be copied out of a log and run:
+สิ่งที่เพิ่มเข้าไปมีแค่ escape code ลอกออกแล้ว statement จะตรงกับที่ database ได้รับ
+ทุกตัวอักษร จึงยัง copy query จาก log ไปรันได้:
 
 ```
 DEBUG query sql=SELECT count(*) FROM "users" WHERE LOWER(full_name) LIKE '%alice%' rows=1 duration_ms=11
 ```
 
-A `stack` value is left alone — it is already structured, and colouring it would
-only add noise.
+ค่า `stack` ไม่ถูกแตะ — มันมีโครงสร้างอยู่แล้ว ใส่สีเพิ่มมีแต่จะรก

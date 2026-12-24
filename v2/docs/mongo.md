@@ -1,8 +1,8 @@
 # MongoDB
 
-`core.IMongoDB` — a MongoDB abstraction over the official driver. `ctx.DBMongo()`
-returns a handle bound to the request context, so methods take no `ctx` and a
-cancelled request cancels the query it started.
+`core.IMongoDB` คือ abstraction ของ MongoDB ที่ครอบ driver ตัวทางการอีกที `ctx.DBMongo()`
+คืน handle ที่ผูกกับ context ของ request ไว้แล้ว method ต่างๆ จึงไม่ต้องรับ `ctx`
+และ request ที่ถูกยกเลิกก็ยกเลิก query ที่มันสั่งไว้ไปด้วย
 
 ```go
 mongo, _ := core.NewMongoDB(env)
@@ -13,12 +13,14 @@ var user User
 err := ctx.DBMongo().FindOne(&user, "users", bson.M{"email": email})
 ```
 
-## The two layers
+<a id="the-two-layers"></a>
 
-| Layer | What it is | Use it when |
+## ใช้งานได้สองชั้น
+
+| ชั้น | คืออะไร | ใช้เมื่อ |
 |---|---|---|
-| [`mongorepo`](./mongo-repository.md) | generic, typed, chainable | almost always |
-| [`core.IMongoDB`](./mongo-queries.md) | thin helpers over the driver, `bson.M` filters | the query does not fit the repository |
+| [`mongorepo`](./mongo-repository.md) | generic, มี type, ต่อ chain ได้ | แทบทุกกรณี |
+| [`core.IMongoDB`](./mongo-queries.md) | helper บางๆ เหนือ driver, filter เป็น `bson.M` | query ไม่เข้ากับ repository |
 
 ```go
 // repository — typed, chainable
@@ -29,18 +31,17 @@ var list []User
 err := ctx.DBMongo().Find(&list, "users", bson.M{"status": "active"})
 ```
 
-Neither layer hides the driver. Filters are `bson.M` either way, `Collection()`
-is part of the interface, and anything the helpers do not wrap — GridFS, an
-Atlas `$search`, a raw cursor — is one method call below.
+ทั้งสองชั้นไม่ได้ซ่อน driver ไว้ filter เป็น `bson.M` เหมือนกัน `Collection()` เป็นส่วนหนึ่งของ
+interface และอะไรที่ helper ไม่ได้ครอบไว้ เช่น GridFS, `$search` ของ Atlas หรือ cursor ดิบๆ
+เรียก method เดียวก็ลงไปถึง
 
 ## Driver v2
 
-The driver is `go.mongodb.org/mongo-driver/**v2**`. Because core deliberately
-does not hide it, the import path is yours too — a service on the v1 driver does
-not compile against this, and the two drivers' types are not interchangeable
-even where the names match.
+driver ที่ใช้คือ `go.mongodb.org/mongo-driver/**v2**` และเพราะ core ตั้งใจไม่ซ่อนมัน import path นี้
+จึงเป็นเรื่องของ service ด้วย service ที่ยังใช้ driver v1 จะ compile กับ core นี้ไม่ผ่าน และ type ของ
+driver สองรุ่นใช้แทนกันไม่ได้ แม้ชื่อจะตรงกัน
 
-What a service has to change:
+สิ่งที่ service ต้องแก้:
 
 ```go
 // imports
@@ -56,34 +57,38 @@ What a service has to change:
 +oid := bson.NewObjectID()
 ```
 
-`bson.M`, `bson.D` and `bson.A` keep their names and their meaning, so filters
-and pipelines written against them need only the import change.
+`bson.M`, `bson.D` และ `bson.A` ชื่อเดิม ความหมายเดิม filter กับ pipeline ที่เขียนด้วยสามตัวนี้
+จึงแก้แค่ import
 
-Two things behave differently rather than just moving:
+มีสองอย่างที่พฤติกรรมเปลี่ยน ไม่ใช่แค่ย้ายที่:
 
-- **`MaxTime` is a context deadline now.** `MongoFindOptions.MaxTime` and friends
-  still work — core applies them by bounding the operation's context, which the
-  driver still sends to the server as `maxTimeMS`. Nothing to change.
-- **`Distinct` decodes.** It no longer goes through `[]any`, so a typed
-  destination (`&[]string{}`) is decoded directly.
+- **`MaxTime` กลายเป็น deadline ของ context แล้ว** `MongoFindOptions.MaxTime` และตัวอื่นๆ
+  ในกลุ่มเดียวกันยังใช้ได้ โดย core เอาค่าไปจำกัดเวลาที่ context ของ operation ซึ่ง driver
+  ยังส่งต่อให้ server เป็น `maxTimeMS` เหมือนเดิม ไม่ต้องแก้อะไร
+- **`Distinct` decode ให้เลย** ไม่ผ่าน `[]any` อีกแล้ว ปลายทางที่มี type (`&[]string{}`)
+  จึงถูก decode ลงไปตรงๆ
 
-## What this section covers
+<a id="what-this-section-covers"></a>
 
-| Page | |
+## หมวดนี้มีอะไรบ้าง
+
+| หน้า | |
 |---|---|
-| [Connection & configuration](./mongo-connection.md) | replica sets, TLS, pools, timeouts, named connections |
-| [Queries (driver layer)](./mongo-queries.md) | find, count, distinct, writes, object ids, duplicate keys |
-| [Aggregation](./mongo-aggregation.md) | pipelines through `IMongoDB` |
-| [Repository](./mongo-repository.md) | documents, construction, the fluent chain |
-| [Repository: querying](./mongo-repository-queries.md) | conditions, nested fields, arrays, shaping, paging |
-| [Repository: writing](./mongo-repository-writes.md) | create, update, atomic operators, array updates |
-| [Repository: pipelines](./mongo-repository-aggregation.md) | the typed `$lookup`/`$group`/`$facet` builder |
-| [Repository: recipes](./mongo-repository-recipes.md) | complete endpoint and service shapes |
+| [Connection & configuration](./mongo-connection.md) | replica set, TLS, pool, timeout, named connection |
+| [Queries (driver layer)](./mongo-queries.md) | find, count, distinct, การเขียน, object id, duplicate key |
+| [Aggregation](./mongo-aggregation.md) | pipeline ผ่าน `IMongoDB` |
+| [Repository](./mongo-repository.md) | document, การสร้าง repository, การต่อ chain |
+| [Repository: querying](./mongo-repository-queries.md) | เงื่อนไข, field ที่ซ้อนกัน, array, การจัดรูปผลลัพธ์, การแบ่งหน้า |
+| [Repository: writing](./mongo-repository-writes.md) | create, update, atomic operator, การแก้ข้อมูลใน array |
+| [Repository: pipelines](./mongo-repository-aggregation.md) | builder แบบมี type ของ `$lookup`/`$group`/`$facet` |
+| [Repository: recipes](./mongo-repository-recipes.md) | ตัวอย่าง endpoint และ service แบบครบทั้งตัว |
 | [Indexes & change streams](./mongo-indexes.md) | `EnsureIndex`, TTL, partial, multikey, `Watch` |
-| [Transactions](./mongo-transactions.md) | what a replica set buys you |
-| [Query logging](./mongo-logging.md) | how much of the driver's traffic reaches the log |
+| [Transactions](./mongo-transactions.md) | มี replica set แล้วได้อะไร |
+| [Query logging](./mongo-logging.md) | สิ่งที่ driver คุยกับ server ลง log มากแค่ไหน |
 
-## The document
+<a id="the-document"></a>
+
+## หน้าตาของ document
 
 ```go
 type User struct {
@@ -117,20 +122,20 @@ type User struct {
 ```
 :::
 
-`CollectionName` on the **value** satisfies `core.IDocument`, which is what makes
-`mongorepo.New[User]` work rather than `New[*User]`. The `_id` tag with
-`omitempty` is what lets Mongo generate the id and the repository write it back.
+`CollectionName` ที่ประกาศบน **value** ทำให้ type นี้ตรงตาม `core.IDocument` จึงเขียน
+`mongorepo.New[User]` ได้ ไม่ใช่ `New[*User]` ส่วน tag `_id` ที่มี `omitempty`
+คือสิ่งที่ปล่อยให้ Mongo สร้าง id เอง แล้ว repository เขียน id นั้นกลับเข้า struct ให้
 
-The driver layer needs no `CollectionName` — it takes the collection as a string
-argument — but a document used with both wants one anyway, so the name lives in
-one place.
+driver layer ไม่ต้องมี `CollectionName` เพราะรับชื่อ collection เป็น string argument อยู่แล้ว
+แต่ document ที่ใช้กับทั้งสองชั้นก็ควรมีไว้ ชื่อจะได้อยู่ที่เดียว
 
-## No configuration, no silence
+<a id="no-configuration-no-silence"></a>
 
-Without any `DB_MONGO_*`, `ctx.DBMongo()` is still not nil: every call fails with
-`MONGO_DISABLED`. Unlike the cache it does **not** degrade quietly, because a read
-that silently returns nothing and a write that silently goes nowhere are both
-worse than a clear failure.
+## ไม่ได้ตั้งค่า ก็ไม่เงียบ
+
+ถึงไม่ได้ตั้ง `DB_MONGO_*` เลย `ctx.DBMongo()` ก็ยังไม่เป็น nil แต่ทุกคำสั่งจะ fail ด้วย
+`MONGO_DISABLED` ต่างจาก cache ตรงที่มัน**ไม่** degrade ไปเงียบๆ เพราะการอ่านที่ไม่ได้อะไรกลับมา
+โดยไม่บอก กับการเขียนที่หายไปโดยไม่บอก แย่กว่า fail ให้เห็นชัดๆ ทั้งคู่
 
 ```go
 if !ctx.DBMongo().Enabled() {
@@ -140,24 +145,25 @@ if !ctx.DBMongo().Enabled() {
 
 ## Errors
 
-| Condition | What comes back |
+| กรณี | สิ่งที่ได้กลับมา |
 |---|---|
-| nothing matched | error wrapping `core.ErrDocumentNotFound` (404, `NOT_FOUND`) |
-| unique index collision | error wrapping `core.ErrDuplicateKey` (**409**) |
-| a hex id that is not one | 400, `INVALID_ID` |
-| no configuration | error wrapping `core.ErrMongoDisabled` (`MONGO_DISABLED`) |
+| ไม่มีอะไรตรงเงื่อนไข | error ที่ wrap `core.ErrDocumentNotFound` (404, `NOT_FOUND`) |
+| ชน unique index | error ที่ wrap `core.ErrDuplicateKey` (**409**) |
+| hex id ที่ไม่ใช่ hex id จริง | 400, `INVALID_ID` |
+| ไม่ได้ตั้งค่า | error ที่ wrap `core.ErrMongoDisabled` (`MONGO_DISABLED`) |
 
 ```go
 if _, err := m.InsertOne("users", user); errors.Is(err, core.ErrDuplicateKey) {
-    return c.NewError(err, errmsgs.EmailAlreadyExists)   // an answer, not a 500
+    return c.NewError(err, emsgs.EmailAlreadyExists)   // an answer, not a 500
 }
 ```
 
-Writes report **what they did** rather than only whether they failed — `Matched`,
-`Modified`, `UpsertedID` — so "matched nothing" is a case the caller can answer
-instead of a silence.
+การเขียนรายงานว่า**ทำอะไรไปบ้าง** ไม่ใช่แค่ว่า fail หรือเปล่า โดยมี `Matched`, `Modified`,
+`UpsertedID` ให้ดู กรณี "ไม่มีอะไรตรงเงื่อนไข" จึงเป็นเรื่องที่ผู้เรียกตอบได้ ไม่ใช่ความเงียบ
 
-## Best practices
+<a id="best-practices"></a>
+
+## แนวทางที่แนะนำ
 
 - **ออกแบบ schema ถึงแม้มันจะ schemaless** — collection ที่แต่ละ document หน้าตาไม่
   เหมือนกัน คือ collection ที่ query ไม่ได้ในอีกหกเดือน

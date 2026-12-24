@@ -73,6 +73,24 @@ core.EmailMessage{
 ร่วมกันได้ ระบบรวมให้ ชื่อที่มี comma หรืออักขระพิเศษถูก quote ให้เอง — ไม่งั้นมันกลาย
 เป็นผู้รับสองคน
 
+<a id="sending-after-the-request-ends"></a>
+
+### ส่งต่อแม้ request จบแล้ว
+
+`core.Mailer(ctx)` ผูกกับ request ผู้ใช้ปิดหน้าไปก่อน เมลก็ถูกยกเลิกด้วย ถ้าต้องส่งให้จบ ตัดเฉพาะการยกเลิกออก
+แล้วใส่ deadline ของตัวเอง:
+
+```go
+bg, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+defer cancel()
+err := core.Mailer(bg).Send(msg)
+```
+
+`context.WithoutCancel(ctx)` **ยังหา App เจอ** จึงได้ mailer ตัวที่ตั้งค่าไว้ ส่วน `context.Background()` ไม่พก App มา
+จะได้ตัวที่ปิดอยู่และคืน `503 MAILER_DISABLED` กติกานี้ใช้กับ `core.Requester`, `core.Pusher`, `core.Chat` และ
+`core.LLM` เหมือนกัน ([รายละเอียด](./context.md#work-that-outlives-the-request)) ถ้าเมลฉบับนี้หายไม่ได้
+ให้ส่งจาก [job](./jobs.md)
+
 ## Template
 
 ```go
@@ -217,7 +235,7 @@ type IMailer interface {
 
 - **ส่งเมลผ่าน [job](./jobs.md) ไม่ใช่ในคำขอ** — SMTP ช้าและล่มได้ ผู้ใช้ไม่ควรรอ และ
   การสมัครสมาชิกไม่ควร fail เพราะ mail server ล่ม
-- **กันส่งซ้ำที่ระดับงาน** — `IdemKey` ของ job หรือแถวใน database ที่บันทึกว่าส่งแล้ว
+- **กันส่งซ้ำที่ระดับงาน** — แถวใน database ที่บันทึกว่าส่งแล้ว (`IdemKey` ของ job กันได้แค่ตอนที่ run เดิมยังไม่จบ)
   (retry ที่ไม่มีตัวกันคือผู้ใช้ที่ได้เมลเดียวกันห้าฉบับ)
 - **template แยกจากโค้ด** และมี fallback แบบ plain text เสมอ — client บางตัวไม่แสดง HTML
 - **validate ที่อยู่ผู้รับก่อนส่ง** และตัดที่อยู่ที่ bounce ซ้ำๆ ออกจากรายการ

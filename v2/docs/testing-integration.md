@@ -191,6 +191,6 @@ make test-integration   # postgres + migration จริง
 
 - `ILIKE` ทำงานบน postgres แต่ **sqlite ไม่มี** → `make test` พัง
 - unique index แบบไม่ partial มีใน migration จริง แต่ `AutoMigrate` ไม่ได้สร้าง →
-  โค้ดที่อนุญาตให้ใช้อีเมลของคนที่ถูกลบซ้ำได้ ผ่านบน sqlite แต่ **500 บน postgres**
+  โค้ดที่อนุญาตให้ใช้อีเมลของคนที่ถูกลบซ้ำได้ ผ่านบน sqlite แต่ **409 `DUPLICATE_KEY` บน postgres**
 
 รายละเอียดของสอง backend อยู่ที่ [Database backends](./testing-database.md)

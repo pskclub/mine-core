@@ -62,7 +62,10 @@ type repoStore struct {
 	cfg config
 }
 
-var _ core.IJobStore = (*repoStore)(nil)
+var (
+	_ core.IJobStore     = (*repoStore)(nil)
+	_ core.ILostRunStore = (*repoStore)(nil)
+)
 
 // New builds a durable store. Create the tables first with Migrate (or with your
 // own migration tool — see Schema).
@@ -118,6 +121,23 @@ func (s *repoStore) Update(ctx context.Context, run *core.JobRun) core.IError {
 		Omit("cancel_requested_at", "canceled_by", "cancel_reason").
 		Where("id = ?", run.ID).
 		Save(run)
+}
+
+// CloseLostRun implements core.ILostRunStore. The conditions are in the UPDATE
+// itself: every replica looks for lost runs, and between their SELECT and this
+// statement the worker may have written after all.
+func (s *repoStore) CloseLostRun(ctx context.Context, run *core.JobRun, idleSince time.Time) (bool, core.IError) {
+	verdict := *run
+	verdict.UpdatedAt = time.Now()
+	res := s.runs(ctx).
+		Select("status", "finished_at", "duration_ms", "error", "updated_at").
+		Where("id = ? AND status = ? AND attempt = ? AND updated_at <= ?",
+			run.ID, core.RunRunning, run.Attempt, idleSince).
+		DB().Updates(&verdict)
+	if res.Error != nil {
+		return false, core.Wrap(res.Error, "jobstore: close lost run")
+	}
+	return res.RowsAffected == 1, nil
 }
 
 func (s *repoStore) Get(ctx context.Context, id string) (*core.JobRun, core.IError) {

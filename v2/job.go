@@ -230,7 +230,7 @@ type JobRun struct {
 	ID      string          `json:"id" gorm:"column:id;primaryKey;size:36"`
 	JobName string          `json:"job_name" gorm:"column:job_name;size:191;index:idx_job_runs_job_status,priority:1"`
 	Queue   string          `json:"queue" gorm:"column:queue;size:64"`
-	Params  json.RawMessage `json:"params,omitempty" gorm:"column:params;type:text"`
+	Params  json.RawMessage `json:"params,omitempty" gorm:"column:params;serializer:mine_core_raw_json;type:text"`
 
 	Status      RunStatus `json:"status" gorm:"column:status;size:16;index:idx_job_runs_job_status,priority:2;index:idx_job_runs_status_sched,priority:1"`
 	Trigger     Trigger   `json:"trigger" gorm:"column:trigger;size:16"`
@@ -247,7 +247,7 @@ type JobRun struct {
 
 	Progress        int             `json:"progress" gorm:"column:progress"`
 	ProgressMessage string          `json:"progress_message,omitempty" gorm:"column:progress_message;size:255"`
-	Result          json.RawMessage `json:"result,omitempty" gorm:"column:result;type:text"`
+	Result          json.RawMessage `json:"result,omitempty" gorm:"column:result;serializer:mine_core_raw_json;type:text"`
 	Error           *RunError       `json:"error,omitempty" gorm:"column:error;serializer:json;type:text"`
 
 	WorkerID string `json:"worker_id,omitempty" gorm:"column:worker_id;size:64"`

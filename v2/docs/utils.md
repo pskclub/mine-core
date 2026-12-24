@@ -1,9 +1,11 @@
-# Utils (pointer & conversion helpers)
+# Utils (ตัวช่วยเรื่อง pointer และการแปลงค่า)
 
-`github.com/pskclub/mine-core/v2/utils` — small, dependency-free generics for
-the pointer/enum juggling that request→model mapping needs.
+`github.com/pskclub/mine-core/v2/utils` คือชุด generic เล็กๆ ที่ไม่มี dependency
+สำหรับงานสลับ pointer กับ enum ไปมาตอน map จาก request เป็น model
 
-## Pointer basics
+<a id="pointer-basics"></a>
+
+## พื้นฐานเรื่อง pointer
 
 ```go
 p := utils.ToPointer("hello")          // string  → *string
@@ -11,10 +13,12 @@ v := utils.ToNonPointer(p)             // *string → string (zero value if nil)
 v := utils.ToNonPointerOr(p, "def")    // *string → string, "def" if nil
 ```
 
-## Converting enum pointers
+<a id="converting-enum-pointers"></a>
 
-A request DTO usually carries `*string`, while the model wants `*SomeEnum` (a
-`type SomeEnum string`). Instead of the verbose deref → convert → re-pointer:
+## แปลง pointer ของ enum
+
+DTO ของ request มักถือ `*string` แต่ model ต้องการ `*SomeEnum` (คือ `type SomeEnum string`)
+แทนที่จะเขียนยาวๆ แบบ deref → แปลง → ทำเป็น pointer ใหม่:
 
 ```go
 // before — long and easy to get wrong
@@ -27,7 +31,7 @@ if input.Type != nil {
 projectType := utils.PtrConvert[models.PMOProjectType](input.Type)
 ```
 
-Inline in a struct literal it stays short:
+เขียนแทรกใน struct literal ก็ยังสั้น:
 
 ```go
 pmoProject := &models.PMOProject{
@@ -40,25 +44,29 @@ pmoProject := &models.PMOProject{
 }
 ```
 
-It works both ways (e.g. building an output DTO):
+ใช้ได้ทั้งสองทิศทาง (เช่น ตอนสร้าง DTO ขาออก):
 
 ```go
 resp.Type = utils.PtrConvert[string](pmoProject.Type) // *PMOProjectType → *string
 ```
 
-`R` is given explicitly; the source type is inferred; `nil` in → `nil` out.
+ระบุ `R` เอง ส่วน type ต้นทาง compiler อนุมานให้ ส่ง `nil` เข้า → ได้ `nil` ออก
 
-## Numeric enums
+<a id="numeric-enums"></a>
 
-For `type Priority int` and friends use `PtrConvertNum`:
+## Enum ที่เป็นตัวเลข
+
+ถ้าเป็น `type Priority int` หรือแบบเดียวกัน ให้ใช้ `PtrConvertNum`:
 
 ```go
 priority := utils.PtrConvertNum[models.Priority](input.Priority) // *int → *models.Priority
 ```
 
-## Anything else — MapPtr
+<a id="anything-else-—-mapptr"></a>
 
-For non-trivial conversions (structs, formatting), pass a function; still nil-safe:
+## กรณีอื่นๆ — MapPtr
+
+การแปลงที่ซับซ้อนกว่านั้น (struct, การจัดรูปแบบ) ให้ส่ง function เข้าไป และยังปลอดภัยกับ nil เหมือนเดิม:
 
 ```go
 createdAt := utils.MapPtr(model.CreatedAt, func(t time.Time) string {
@@ -88,10 +96,12 @@ utils.Contains([]string{"a", "b"}, "b")       // true
 utils.Unique([]int{1, 2, 2, 3})               // [1 2 3]
 ```
 
-## JSON & structs
+<a id="json-structs"></a>
 
-Every conversion helper **returns the value** — no `&dst` out-parameter. You name
-the result type, the compiler checks it:
+## JSON และ struct
+
+ตัวช่วยแปลงทุกตัว **คืนค่ากลับมาเลย** ไม่มี parameter ขาออกแบบ `&dst` แค่ระบุ type ของผลลัพธ์
+แล้ว compiler เช็กให้:
 
 ```go
 user, err := utils.JSONParse[User](body)      // unmarshal, friendly type-error message
@@ -107,12 +117,11 @@ utils.IsEmpty(v)        // nil or zero value (any type, via reflect)
 utils.IsZero(v)         // zero value (comparable — no reflection)
 ```
 
-`JSONParse` reports a mismatched field in a message you can hand to the caller
-(`the age field must be int type`), which is why it exists next to plain
-`json.Unmarshal`.
+เมื่อ field ไม่ตรง type `JSONParse` จะบอกด้วยข้อความที่ส่งต่อให้ผู้เรียกได้เลย
+(`the age field must be int type`) นี่คือเหตุผลที่มีตัวนี้อยู่คู่กับ `json.Unmarshal` ธรรมดา
 
-`IsEmpty` treats a nil slice/map as empty but an allocated-yet-empty one as not.
-For a bare `nil` the type parameter can't be inferred — write `utils.IsEmpty[any](nil)`.
+`IsEmpty` ถือว่า slice/map ที่เป็น nil คือว่าง แต่ตัวที่จองไว้แล้วและยังไม่มีข้อมูลถือว่าไม่ว่าง
+ถ้าส่ง `nil` เปล่าๆ compiler อนุมาน type parameter ไม่ได้ ให้เขียน `utils.IsEmpty[any](nil)`
 
 ## UUID / time
 
@@ -134,7 +143,9 @@ utils.HashPassword(pw)                    // bcrypt → (string, error)
 utils.ComparePassword(hash, pw)           // bool
 ```
 
-## Changes from v1
+<a id="changes-from-v1"></a>
+
+## สิ่งที่เปลี่ยนจาก v1
 
 | v1 | v2 |
 |---|---|
@@ -144,10 +155,10 @@ utils.ComparePassword(hash, pw)           // bool
 | `GetCurrentDateTime` | `NowPtr` |
 | `NewSha256/384/512` | `SHA256/384/512` |
 | `GetMD5Hash` | `MD5` |
-| `HashPassword` returns `*string` | returns `string` |
-| `IsUUID` (broken `FromBytes`) | fixed (`uuid.Parse`) |
-| DID / ECDSA-RSA keypairs / sign-verify / `GetBigNumber` (0x/0b) / `MockExplorer` | **removed** — domain-specific, belongs in the consuming service |
-| `utils.IsStrIn` / `IsExists` (govalidator+gorm) | **removed** — use the [`valid`](./validation.md) package |
+| `HashPassword` คืน `*string` | คืน `string` |
+| `IsUUID` (`FromBytes` ทำงานผิด) | แก้แล้ว (`uuid.Parse`) |
+| DID / keypair ของ ECDSA-RSA / sign-verify / `GetBigNumber` (0x/0b) / `MockExplorer` | **เอาออกแล้ว** — เป็นเรื่องเฉพาะ domain ควรอยู่ใน service ที่ใช้ |
+| `utils.IsStrIn` / `IsExists` (govalidator+gorm) | **เอาออกแล้ว** — ใช้ package [`valid`](./validation.md) |
 | `JSONParse(body, &dst)` | `JSONParse[T](body) (T, error)` |
 | `MapToStruct(src, &dst)` | `MapTo[T](src) (T, error)` |
 | `Copy(&dst, src)` | `Copy[T](src) (T, error)` |

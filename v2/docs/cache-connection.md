@@ -9,22 +9,23 @@ app, _ := core.NewApp(env, core.WithCache("default", redis))
 defer app.Shutdown(context.Background())
 ```
 
-`NewCache` PINGs before returning, so a misconfigured cache fails at boot rather
-than on the first request that touches it.
+`NewCache` จะ PING ก่อน return ถ้าตั้งค่า cache ผิดจึงพังตั้งแต่ตอน boot
+ไม่ใช่รอไปพังที่ request แรกที่แตะ cache
 
-## Three backends
+<a id="three-backends"></a>
 
-| Constructor | What it is | Use it for |
+## backend สามแบบ
+
+| Constructor | คืออะไร | ใช้กับ |
 |---|---|---|
-| `core.NewCache(env)` | redis (standalone, cluster or sentinel) | anything with more than one replica |
-| `core.NewMemoryCache()` | in-process | dev, tests, single-instance tools |
-| `core.NewNoopCache()` | stores nothing | what an unconfigured service gets |
+| `core.NewCache(env)` | redis (standalone, cluster หรือ sentinel) | ทุกอย่างที่มีมากกว่าหนึ่ง replica |
+| `core.NewMemoryCache()` | อยู่ใน process | dev, test, เครื่องมือที่รัน instance เดียว |
+| `core.NewNoopCache()` | ไม่เก็บอะไรเลย | สิ่งที่ service ได้เมื่อไม่ได้ตั้งค่า cache |
 
-The memory cache is a **real** cache — same encoding, real expiry, atomic
-counters, working locks and pub/sub — but it cannot span processes. Two replicas
-each get their own, so it is the wrong choice for anything that coordinates
-across instances: a rate limit that allows *N* per replica, a lock that locks
-nothing, an invalidation message half the fleet never hears.
+memory cache เป็น cache **ของจริง** — encode แบบเดียวกัน หมดอายุจริง counter เป็น atomic
+lock กับ pub/sub ใช้งานได้ — แต่ข้าม process ไม่ได้ มีสอง replica ก็ได้ cache คนละก้อน
+จึงไม่เหมาะกับอะไรก็ตามที่ต้องประสานกันข้าม instance: rate limit จะปล่อยให้ replica ละ *N*
+lock จะไม่ได้กันอะไรเลย และ message สั่ง invalidate จะไปไม่ถึง replica อีกครึ่งหนึ่ง
 
 ```go
 c := core.NewMemoryCache()
@@ -32,10 +33,11 @@ defer c.Close()
 app, _ := core.NewApp(env, core.WithCache("default", c))
 ```
 
-## Deployment shapes
+<a id="deployment-shapes"></a>
 
-The shape is configuration, not code — the same `ICache` comes back from all
-three:
+## รูปแบบการ deploy
+
+รูปแบบเลือกที่ configuration ไม่ใช่ในโค้ด — ทั้งสามแบบได้ `ICache` ตัวเดียวกันกลับมา:
 
 **Standalone**
 
@@ -46,13 +48,13 @@ CACHE_PASSWORD=secret
 CACHE_DB=0
 ```
 
-**Cluster** — several addresses, no master name:
+**Cluster** — ใส่หลาย address ไม่ต้องมีชื่อ master:
 
 ```sh
 CACHE_ADDRS=redis-0:6379,redis-1:6379,redis-2:6379
 ```
 
-**Sentinel** — addresses *are* the sentinels once a master name is set:
+**Sentinel** — พอตั้งชื่อ master แล้ว address ที่ใส่ *คือ* ตัว sentinel:
 
 ```sh
 CACHE_ADDRS=sentinel-0:26379,sentinel-1:26379,sentinel-2:26379
@@ -60,17 +62,16 @@ CACHE_MASTER_NAME=mymaster
 CACHE_SENTINEL_PASSWORD=…
 ```
 
-**A URI**, which wins over the discrete fields:
+**URI** — ถ้าตั้งไว้ จะชนะค่าที่แยกเป็น field:
 
 ```sh
 CACHE_CONNECTION_STRING=redis://:pass@host:6379/0
 CACHE_CONNECTION_STRING=rediss://:pass@host:6380/0     # TLS
 ```
 
-> In a **cluster**, keys touched by one command must live on one slot. `MGet`,
-> `MSet` and `DelByPrefix` across arbitrary keys are the ones to watch — the
-> client handles the routing, but a command spanning slots is several round
-> trips, not one.
+> ใน **cluster** key ที่คำสั่งเดียวแตะต้องอยู่ slot เดียวกัน ตัวที่ต้องระวังคือ `MGet`,
+> `MSet` และ `DelByPrefix` กับ key ที่กระจายกันอยู่ — client จัดการเรื่อง routing ให้
+> แต่คำสั่งที่คร่อมหลาย slot คือหลาย round trip ไม่ใช่รอบเดียว
 
 ## TLS
 
@@ -79,11 +80,13 @@ CACHE_TLS=true                 # with discrete fields
 CACHE_TLS_SKIP_VERIFY=false    # self-signed certificates only
 ```
 
-A URI uses `rediss://` instead. `CACHE_TLS_SKIP_VERIFY=true` disables certificate
-verification — it is for a development instance with a self-signed certificate,
-and turning it on in production removes the only thing TLS was protecting against.
+ถ้าใช้ URI ให้เปลี่ยนเป็น `rediss://` แทน ส่วน `CACHE_TLS_SKIP_VERIFY=true` จะปิดการตรวจ certificate —
+มีไว้สำหรับ instance ที่ใช้ตอนพัฒนาซึ่งใช้ self-signed certificate
+ถ้าเปิดใน production ก็เท่ากับทิ้งการป้องกันอย่างเดียวที่ TLS ให้อยู่
 
-## Pool and timeouts
+<a id="pool-and-timeouts"></a>
+
+## Pool และ timeout
 
 ```sh
 CACHE_POOL_SIZE=50
@@ -94,26 +97,24 @@ CACHE_WRITE_TIMEOUT=3    # seconds
 CACHE_MAX_RETRIES=3      # -1 disables retrying
 ```
 
-`CACHE_READ_TIMEOUT` is the important one. Without it, a redis that has stopped
-answering — but not closed the connection — holds every request that touches the
-cache until something else gives up. A cache is supposed to make requests faster;
-a cache with no read timeout can make every request in the service slower than it
-would be with no cache at all.
+ตัวที่สำคัญคือ `CACHE_READ_TIMEOUT` ถ้าไม่ตั้งไว้ redis ที่หยุดตอบแต่ยังไม่ปิด connection
+จะยึดทุก request ที่แตะ cache ไว้จนกว่าอย่างอื่นจะยอมแพ้ไปก่อน cache ควรทำให้ request เร็วขึ้น
+แต่ cache ที่ไม่มี read timeout ทำให้ทุก request ใน service ช้ากว่าตอนไม่มี cache เลยได้
 
-Every key and its default is in [Configuration → Cache](./env.md#cache-redis).
+key ทุกตัวพร้อมค่า default อยู่ที่ [Configuration → Cache](./env.md#cache-redis)
 
 ## Namespacing
 
-`CACHE_PREFIX` namespaces every key **and every channel**. Set it per service
-*and* per environment when instances share a redis, so a staging deploy cannot
-read — or invalidate — production's keys:
+`CACHE_PREFIX` แยก namespace ให้ทุก key **และทุก channel** เมื่อหลาย instance ใช้ redis ร่วมกัน
+ให้ตั้งแยกทั้งตาม service *และ* ตาม environment เพื่อไม่ให้ staging อ่าน — หรือ invalidate —
+key ของ production ได้:
 
 ```sh
 CACHE_PREFIX=orders-staging
 ```
 
-`WithPrefix` narrows further, which is how a per-tenant or per-feature namespace
-stays one:
+`WithPrefix` ซอย namespace ให้แคบลงอีก ใช้วิธีนี้เพื่อให้ namespace ราย tenant หรือราย feature
+แยกขาดจากที่อื่นจริง:
 
 ```go
 otp := ctx.Cache().WithPrefix("otp")
@@ -122,16 +123,17 @@ otp.Set("0812345678", code, 5*time.Minute)   // "<CACHE_PREFIX>otp:0812345678"
 n, _ := otp.DelByPrefix("")                  // clears only the otp namespace
 ```
 
-A `:` is appended when the prefix does not already end in one. `Prefix()` returns
-what is being applied, and `Redis()` does **not** apply it — build keys with
-`Prefix()` when you drop to the raw client:
+`:` จะถูกเติมต่อท้าย prefix ให้เองถ้ายังไม่มี ส่วน `Prefix()` คืนค่า prefix ที่ใช้อยู่จริง
+แต่ `Redis()` **ไม่** ใส่ prefix ให้ — เมื่อลงไปใช้ raw client ต้องประกอบ key ด้วย `Prefix()` เอง:
 
 ```go
 rdb := ctx.Cache().Redis()
 rdb.XAdd(ctx, &redis.XAddArgs{Stream: ctx.Cache().Prefix() + "events", …})
 ```
 
-## Named connections
+<a id="named-connections"></a>
+
+## ตั้งชื่อให้หลาย connection
 
 ```go
 app, _ := core.NewApp(env,
@@ -146,10 +148,12 @@ ctx.Caches("events")       // a named one
 app.NewSubscriber(core.WithSubscriberCache("events"))
 ```
 
-Worth doing when one instance holds small hot keys and another carries pub/sub
-traffic — a slow consumer on the second cannot then stall the first.
+คุ้มที่จะแยกเมื่อ instance หนึ่งเก็บ key เล็กๆ ที่ถูกใช้ถี่ และอีก instance รับ traffic ของ pub/sub —
+consumer ที่ช้าบนตัวหลังจะได้ไม่ทำให้ตัวแรกสะดุดไปด้วย
 
-## Health checks
+<a id="health-checks"></a>
+
+## Health check
 
 ```go
 if err := ctx.Cache().Ping(); err != nil {
@@ -157,14 +161,16 @@ if err := ctx.Cache().Ping(); err != nil {
 }
 ```
 
-Think twice before failing readiness on the cache. If the service degrades
-correctly without it — which is what the disabled cache is designed for — taking
-the pod out of rotation converts a slow cache into an outage.
+คิดให้ดีก่อนจะให้ readiness ไม่ผ่านเพราะ cache ถ้า service ยัง degrade ได้ถูกต้องเมื่อไม่มี cache —
+ซึ่งเป็นสิ่งที่ disabled cache ออกแบบมาให้ — การถอด pod ออกจาก rotation
+คือการเปลี่ยน cache ที่ช้าให้กลายเป็นระบบล่ม
 
-## Custom context
+<a id="custom-context"></a>
 
-Cache calls are bound to the request, so a cancelled request abandons them. When
-work must outlive the request, bind another context:
+## ใช้ context อื่น
+
+การเรียก cache ผูกอยู่กับ request พอ request ถูก cancel การเรียกนั้นก็ถูกทิ้งไปด้วย
+ถ้างานต้องอยู่นานกว่า request ให้ผูกกับ context อื่น:
 
 ```go
 bg, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -174,6 +180,6 @@ core.GetJSON[User](ctx.Cache().WithContext(bg), "user:1")
 
 ## Shutdown
 
-`app.Shutdown(ctx)` closes the caches it was given, after stopping the
-[subscribers](./pubsub-subscriber.md) that read from them. Handing a cache to
-`core.WithCache` transfers that responsibility — do not also `Close()` it.
+`app.Shutdown(ctx)` ปิด cache ทุกตัวที่ส่งให้ app หลังจากหยุด
+[subscriber](./pubsub-subscriber.md) ที่อ่านจาก cache เหล่านั้นแล้ว การส่ง cache ให้
+`core.WithCache` คือการโอนหน้าที่นี้ไป — อย่าเรียก `Close()` ซ้ำเอง

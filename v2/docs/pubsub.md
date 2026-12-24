@@ -1,30 +1,31 @@
 # Pub/Sub
 
-`core.IPubSub` — redis publish/subscribe: fan-out to every listener, right now.
-It rides on the cache connection, so anything that has a cache has pub/sub:
-`ctx.PubSub()`, or `ctx.Cache().PubSub()`.
+`core.IPubSub` คือ redis publish/subscribe: กระจาย message ไปถึงผู้ฟังทุกรายทันที
+มันใช้ connection ของ cache อะไรที่มี cache จึงมี pub/sub ด้วย เรียกได้จาก `ctx.PubSub()`
+หรือ `ctx.Cache().PubSub()`
 
 ```go
 ctx.PubSub().Publish("user.updated", user)
 ```
 
-## When *not* to use it
+<a id="when-not-to-use-it"></a>
 
-Pub/sub is **not a queue**. A message published while nobody is listening is
-gone. There is no acknowledgement, no redelivery, no persistence, and a
-subscriber that falls too far behind is disconnected by the server.
+## เมื่อไหร่ที่ *ไม่ควร* ใช้
 
-| Use it for | Use something else for |
+pub/sub **ไม่ใช่ queue** message ที่ publish ตอนไม่มีใครฟังอยู่จะหายไปเลย ไม่มี ack
+ไม่มีการส่งซ้ำ ไม่มีการเก็บ และ subscriber ที่ตามไม่ทันมากเกินไปจะโดน server ตัดการเชื่อมต่อ
+
+| ใช้กับ | งานเหล่านี้ให้ใช้อย่างอื่น |
 |---|---|
-| cache invalidation across replicas | work that must not be lost → [jobs](./jobs.md) |
-| config / feature-flag reloads | anything needing retries or ordering → [MQ](./mq.md) |
-| live updates pushed to websockets | anything a consumer must ack |
-| presence, "someone is typing", counters | cross-service contracts |
+| ล้าง cache ให้ครบทุก replica | งานที่ห้ามหาย → [jobs](./jobs.md) |
+| โหลด config / feature flag ใหม่ | งานที่ต้องมี retry หรือต้องเรียงลำดับ → [MQ](./mq.md) |
+| push ข้อมูลสดไปที่ websocket | งานที่ consumer ต้อง ack |
+| presence, "กำลังพิมพ์", ตัวนับ | ข้อตกลงระหว่าง service |
 
-If losing a message would be a bug, publish a job instead — or write the fact
-down durably first and publish only the notification.
+ถ้า message หายแล้วถือเป็นบั๊ก ให้ publish เป็น job แทน หรือบันทึกข้อเท็จจริงลงที่ถาวรก่อน
+แล้ว publish แค่ตัวแจ้งเตือน
 
-That last shape is the one to reach for most often:
+แบบหลังคือแบบที่ควรหยิบมาใช้บ่อยที่สุด:
 
 ```go
 // the row is the truth; the message is only a hint that it is there
@@ -34,23 +35,26 @@ if err := repository.New[Order](ctx).Create(&order); err != nil {
 ctx.PubSub().Publish("order.created", order.ID)
 ```
 
-A subscriber that misses the message still finds the row. A subscriber that
-receives it just finds it sooner.
+subscriber ที่พลาด message ก็ยังหา row เจอ ส่วน subscriber ที่ได้รับก็แค่เจอเร็วกว่า
 
-## What this section covers
+<a id="what-this-section-covers"></a>
 
-| Page | |
+## ในหมวดนี้มีอะไรบ้าง
+
+| หน้า | |
 |---|---|
-| [Publishing](./pubsub-publishing.md) | payloads, channel naming, what a publish does not guarantee |
-| [Subscribers](./pubsub-subscriber.md) | the handler-based API, options, lifecycle |
-| [Raw subscriptions](./pubsub-subscriptions.md) | channels, patterns, and owning the loop yourself |
-| [Recipes & testing](./pubsub-patterns.md) | invalidation, websockets, flags — and how to test them |
+| [Publishing](./pubsub-publishing.md) | payload, การตั้งชื่อ channel, สิ่งที่การ publish ไม่รับประกัน |
+| [Subscribers](./pubsub-subscriber.md) | API แบบ handler, option, lifecycle |
+| [Raw subscriptions](./pubsub-subscriptions.md) | channel, pattern และการคุม loop เอง |
+| [Recipes & testing](./pubsub-patterns.md) | การล้าง cache, websocket, flag และวิธี test แต่ละอย่าง |
 
-## Two ways to receive
+<a id="two-ways-to-receive"></a>
 
-**A subscriber** turns channels into handlers, the way the HTTP server turns
-routes into handlers. It owns the subscription, the per-message `IContext`, panic
-recovery, the concurrency limit and the drain on shutdown. Use it by default.
+## รับ message ได้สองแบบ
+
+**subscriber** จับคู่ channel เข้ากับ handler แบบเดียวกับที่ HTTP server จับคู่ route เข้ากับ handler
+มันดูแลให้ทั้ง subscription, `IContext` ของแต่ละ message, การ recover จาก panic, เพดาน concurrency
+และการรอ handler ที่ค้างอยู่ให้จบตอน shutdown ใช้ตัวนี้เป็นหลัก
 
 ```go
 sub := app.NewSubscriber()
@@ -66,8 +70,8 @@ if err := sub.Start(); err != nil {
 }
 ```
 
-**A raw subscription** hands you the channel and nothing else — for a websocket
-hub, or a listener whose lifetime is not the process's.
+**raw subscription** ให้ channel มาอย่างเดียว ไม่มีอย่างอื่น เหมาะกับ websocket hub
+หรือ listener ที่อายุไม่เท่ากับ process
 
 ```go
 sub, _ := ctx.PubSub().Subscribe("user.updated")
@@ -77,10 +81,9 @@ for msg := range sub.C() { … }
 
 ## Namespacing
 
-`CACHE_PREFIX` namespaces channels as well as keys, so staging and production on
-one redis cannot hear each other. Subscribers always see the name they subscribed
-with; `Channel(name)` reveals the wire name for a publisher that is not built on
-this framework:
+`CACHE_PREFIX` แยก namespace ให้ทั้ง key และ channel staging กับ production ที่ใช้ redis ตัวเดียวกัน
+จึงไม่ได้ยินกัน subscriber เห็นชื่อตามที่ตัวเอง subscribe ไว้เสมอ
+ส่วน `Channel(name)` บอกชื่อจริงที่วิ่งบน redis สำหรับ publisher ที่ไม่ได้สร้างด้วย framework นี้:
 
 ```go
 ctx.PubSub().Channel("user.updated")   // "myservice:user.updated"
@@ -88,10 +91,9 @@ ctx.PubSub().Channel("user.updated")   // "myservice:user.updated"
 
 ## Reconnection
 
-The driver re-subscribes by itself after a reconnect, so a redis restart
-interrupts delivery without ending the subscription — messages published during
-the outage are lost, which is pub/sub's contract, not a failure mode to code
-around.
+driver จะ subscribe ใหม่ให้เองหลังต่อกลับได้ redis restart จึงแค่ทำให้การส่งสะดุด ไม่ได้ทำให้ subscription จบ
+message ที่ publish ระหว่างนั้นจะหาย ซึ่งเป็นข้อตกลงของ pub/sub อยู่แล้ว
+ไม่ใช่ความผิดพลาดที่ต้องเขียนโค้ดมารับมือ
 
 ## Interfaces
 
@@ -119,12 +121,12 @@ type PubSubMessage struct {
 }
 ```
 
-`msg.Bind(&dest)`, `core.BindMessage[T](msg)` and `msg.String()` read the
-payload.
+`msg.Bind(&dest)`, `core.BindMessage[T](msg)` และ `msg.String()` ใช้อ่าน payload
 
-## With no cache configured
+<a id="with-no-cache-configured"></a>
 
-Publishing is dropped silently, the same way a write to a disabled cache is.
-**Subscribing is an error** (`PUBSUB_DISABLED`) — a subscriber that silently
-receives nothing forever is a service that looks healthy while doing none of its
-work.
+## ถ้าไม่ได้ตั้งค่า cache ไว้
+
+การ publish จะถูกทิ้งไปเงียบๆ เหมือนกับการเขียนลง cache ที่ปิดอยู่ แต่
+**การ subscribe จะได้ error** (`PUBSUB_DISABLED`) เพราะ subscriber ที่ไม่ได้รับอะไรเลยตลอดไปโดยไม่มีใครรู้
+คือ service ที่ดูปกติดีทั้งที่ไม่ได้ทำงานของตัวเองเลย

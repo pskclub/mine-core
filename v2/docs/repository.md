@@ -1,8 +1,8 @@
 # Repository
 
-`repository.Repo[M]` — a generic, GORM-backed repository. The context is bound
-once at `New`, so query methods never take a `ctx`, and the fluent chain is
-copy-on-write so a base query can be branched safely.
+`repository.Repo[M]` คือ repository แบบ generic บน GORM ผูก context ครั้งเดียวตอน `New`
+method ที่ใช้ query จึงไม่ต้องรับ `ctx` และ chain เป็นแบบ copy-on-write
+จะแตก query ตั้งต้นออกเป็นหลายทางก็ปลอดภัย
 
 ```go
 import "github.com/pskclub/mine-core/v2/repository"
@@ -10,22 +10,23 @@ import "github.com/pskclub/mine-core/v2/repository"
 user, err := repository.New[User](ctx).Where("email = ?", email).FindOne()
 ```
 
-This page is construction and the rules that apply everywhere. The rest of the
-API is split by what you are doing:
+หน้านี้พูดถึงการสร้าง repository และกฎที่ใช้กับทุกที่ ส่วน API ที่เหลือแยกหน้าตามงานที่จะทำ:
 
-| Page | |
+| หน้า | เนื้อหา |
 |---|---|
-| [Querying](./repository-queries.md) | conditions, joins, projections, scopes, raw SQL |
-| [Writing](./repository-writes.md) | create, update, delete, upsert, batches, `RowsAffected` |
-| [Relations](./repository-relations.md) | preload, joins, associations, N+1 |
-| [Transactions](./database-transactions.md) | scope, locking, retries, the outbox |
-| [Pagination](./database-pagination.md) | `PageOptions`, `Page[T]`, keyset paging |
-| [Recipes](./repository-recipes.md) | complete endpoint and service shapes |
-| [Testing](./repository-testing.md) | fakes, sqlite, postgres, transactions |
+| [Querying](./repository-queries.md) | เงื่อนไข, join, projection, scope, raw SQL |
+| [Writing](./repository-writes.md) | create, update, delete, upsert, การเขียนเป็น batch, ชื่อ constraint ที่ชน, จำนวน row ที่ถูกแตะ |
+| [Relations](./repository-relations.md) | preload, join, association, N+1 |
+| [Transactions](./database-transactions.md) | ขอบเขต, lock, retry, outbox |
+| [Pagination](./database-pagination.md) | `PageOptions`, `Page[T]`, การแบ่งหน้าแบบ keyset |
+| [Recipes](./repository-recipes.md) | ตัวอย่าง endpoint และ service แบบครบทั้งตัว |
+| [Testing](./repository-testing.md) | fake, sqlite, postgres, transaction |
 
-## The model
+<a id="the-model"></a>
 
-`M` must satisfy `core.IModel`, which is one method:
+## Model
+
+`M` ต้องเป็นไปตาม `core.IModel` ซึ่งมี method เดียว:
 
 ```go
 type User struct {
@@ -41,12 +42,13 @@ type User struct {
 func (User) TableName() string { return "users" }
 ```
 
-`TableName` on the **value** is what makes `New[User]` work rather than
-`New[*User]`. Everything else is ordinary GORM tagging — the struct describes a
-table a migration already created, it does not create one
-([why](./migrations.md)).
+ประกาศ `TableName` บน **value** คือสิ่งที่ทำให้เขียน `New[User]` ได้ ไม่ต้องเป็น `New[*User]`
+นอกนั้นเป็น tag ของ GORM ตามปกติ struct แค่อธิบายตารางที่ migration สร้างไว้แล้ว
+ไม่ได้สร้างตารางให้ ([เหตุผล](./migrations.md))
 
-## Creating one
+<a id="creating-one"></a>
+
+## สร้าง repository
 
 ```go
 repo := repository.New[User](ctx)                 // ctx = core.IContext
@@ -55,19 +57,17 @@ repo := repository.NewWithDB[User](ctx, tx)       // inside a transaction
 repo := repository.NewWithDB[User](ctx, ctx.DBS("readonly"))   // a named connection
 ```
 
-`New` takes the connection from `ctx.DB()` and the deadline from `ctx`.
-`NewWithDB` swaps the connection but keeps the context — which is what makes it
-the right way to bind a transaction, since the transaction handle still has to
-respect the request being cancelled.
+`New` เอา connection มาจาก `ctx.DB()` และเอา deadline มาจาก `ctx` ส่วน `NewWithDB` เปลี่ยน connection
+แต่ยังใช้ context เดิม จึงเป็นวิธีที่ถูกต้องในการผูก transaction
+เพราะ handle ของ transaction ก็ยังต้องหยุดตามเมื่อ request ถูกยกเลิก
 
-Constructing a repository is cheap: it allocates a struct and a GORM session. It
-is not a resource, so there is nothing to close and no reason to keep one on a
-service struct rather than making one where it is used.
+สร้าง repository แทบไม่มีต้นทุน แค่จอง struct หนึ่งตัวกับ GORM session หนึ่งอัน มันไม่ใช่ resource
+จึงไม่มีอะไรต้องปิด และไม่มีเหตุผลที่จะเก็บไว้บน struct ของ service แทนที่จะสร้างตรงที่ใช้
 
 ## Copy-on-write
 
-Every chainable method returns a **new** repository over an isolated GORM
-session. Branches never contaminate each other:
+method ที่ต่อ chain ได้ทุกตัวคืน repository ตัว **ใหม่** บน GORM session ที่แยกขาดจากกัน
+แต่ละทางที่แตกออกไปจึงไม่ปนกัน:
 
 ```go
 base := repository.New[User](ctx).Where("tenant_id = ?", tenantID)
@@ -77,13 +77,11 @@ inactive, _ := base.Where("status = ?", "inactive").Count()
 // both scoped to the tenant; neither sees the other's condition
 ```
 
-In v1 the same code needed `NewSession()` in the right places, and forgetting one
-leaked conditions into the next query — silently, and usually only under load.
-Here it is the default.
+ใน v1 โค้ดเดียวกันนี้ต้องเรียก `NewSession()` ให้ถูกจุด ลืมที่เดียวเงื่อนไขก็รั่วไปติด query ถัดไป
+แบบเงียบๆ และมักเกิดเฉพาะตอนโหลดหนัก ที่นี่แยกขาดจากกันให้โดย default
 
-The practical consequence: a `Repo[M]` value is a *query*, not a connection. Pass
-one around, store one on a struct, reuse one across goroutines — a chain built
-from it cannot change it.
+ผลในทางปฏิบัติคือ ค่า `Repo[M]` เป็น *query* ไม่ใช่ connection จะส่งต่อ เก็บไว้บน struct
+หรือใช้ซ้ำข้าม goroutine ก็ได้ chain ที่ต่อจากมันเปลี่ยนตัวมันไม่ได้
 
 ```go
 // a shared base query is safe as a field
@@ -92,31 +90,32 @@ type UserService struct{ users *repository.Repo[User] }
 
 ## Errors
 
-Every finisher returns `core.IError`, so nothing has to be translated on the way
-to the HTTP layer. A missing row is `errmsgs.NotFound`:
+finisher ทุกตัวคืน `core.IError` จึงไม่ต้องแปลงอะไรระหว่างทางไปถึงชั้น HTTP
+ถ้าไม่เจอแถวจะได้ `errmsgs.NotFound`:
 
 ```go
 user, err := repo.Where("id = ?", id).FindOne()
 switch {
 case errors.Is(err, errmsgs.NotFound):
-    return c.NewError(err, errmsgs.UserNotFound)     // 404, your message
+    return c.NewError(err, emsgs.UserNotFound)     // 404, your message
 case err != nil:
     return err                                        // already an IError
 }
 ```
 
-`Count`, `Exists` and `FindAll` do **not** report emptiness as an error — zero
-rows is an answer. Only `FindOne`, `Take` and `Last` can miss.
+`Count`, `Exists` และ `FindAll` **ไม่** ถือว่าการไม่มีข้อมูลเป็น error เพราะศูนย์แถวก็เป็นคำตอบ
+มีแค่ `FindOne`, `Take` และ `Last` ที่หาไม่เจอได้
 
-## The method surface
+<a id="the-method-surface"></a>
 
-**Chainable** (copy-on-write): `Where`, `Or`, `Not`, `Order`, `Group`, `Having`,
+## Method ทั้งหมด
+
+**ต่อ chain ได้** (copy-on-write): `Where`, `Or`, `Not`, `Order`, `Group`, `Having`,
 `Limit`, `Offset`, `Select`, `Omit`, `Distinct`, `Preload`, `Joins`,
-`InnerJoins`, `Table`, `Unscoped`, `Attrs`, `Assign`, `Clauses`, `Scopes`.
+`InnerJoins`, `Table`, `Unscoped`, `Attrs`, `Assign`, `Clauses`, `Scopes`
 
-`Scopes` applies its functions immediately rather than deferring them to
-execution the way gorm's own does — see [Scopes](repository-queries.md#scopes)
-for why, and for the two places the difference is visible.
+`Scopes` เรียก function ที่ส่งเข้าไปทันที ไม่ได้เลื่อนไปทำตอน execute แบบของ GORM เอง
+เหตุผล และสองจุดที่เห็นความต่าง อยู่ใน [Scopes](repository-queries.md#scopes)
 
 **Read**: `FindOne`, `Take`, `Last`, `FindAll`, `FindInBatches`, `Count`,
 `Exists`, `Pluck`, `Scan`, `Row`, `Rows`, `Pagination`.
@@ -128,10 +127,12 @@ for why, and for the two places the difference is visible.
 
 **Escape hatches**: `DB`, `WithContext`.
 
-## The escape hatch — `DB()`
+<a id="the-escape-hatch-—-db"></a>
 
-For any GORM feature the repository does not wrap, `DB()` returns the underlying
-`*gorm.DB` bound to the context **and** carrying the scope built so far:
+## ทางออกไปใช้ GORM ตรงๆ — `DB()`
+
+feature ไหนของ GORM ที่ repository ไม่ได้ห่อไว้ ให้เรียก `DB()` จะได้ `*gorm.DB` ตัวข้างใต้
+ที่ผูกกับ context แล้ว **และ** มีเงื่อนไขที่ต่อไว้จนถึงตอนนั้นติดมาด้วย:
 
 ```go
 err := repository.New[User](ctx).
@@ -141,14 +142,15 @@ err := repository.New[User](ctx).
     CreateInBatches(rows, 100).Error
 ```
 
-That is the design: the repository covers the common path and hands the rest back
-rather than becoming a second, worse GORM.
+ออกแบบไว้อย่างนี้โดยตั้งใจ: repository ดูแลงานที่ใช้บ่อย ที่เหลือส่งคืนให้ GORM
+แทนที่จะกลายเป็น GORM ตัวที่สองที่แย่กว่าเดิม
 
-## Custom timeout
+<a id="custom-timeout"></a>
 
-Long work started from a request context dies when the request does. When that is
-wrong — an export that must finish, a job kicked off from a handler — bind
-another context:
+## กำหนด timeout เอง
+
+งานยาวที่เริ่มจาก context ของ request จะตายไปพร้อม request ถ้าไม่ต้องการแบบนั้น
+เช่น export ที่ต้องทำให้จบ หรือ job ที่สั่งเริ่มจาก handler ให้ผูก context ตัวอื่น:
 
 ```go
 bg, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -157,13 +159,12 @@ defer cancel()
 rows, err := repo.WithContext(bg).FindAll()
 ```
 
-This is an escape hatch, not a habit. Detaching a query from the request means a
-client that hangs up no longer stops the work it paid for.
+ใช้เป็นทางออกเฉพาะกรณี อย่าใช้จนเป็นนิสัย เมื่อแยก query ออกจาก request แล้ว
+client ที่ตัดสายไปจะไม่ทำให้งานที่ตัวเองสั่งไว้หยุดอีก
 
 ## Interface segregation
 
-Depend on the narrow interfaces rather than the concrete `*Repo[M]`, and a unit
-test needs no database:
+ให้รับ interface ตัวแคบๆ แทน `*Repo[M]` ตัวจริง แล้ว unit test จะไม่ต้องใช้ database:
 
 ```go
 type Users interface {
@@ -174,6 +175,5 @@ type Users interface {
 type UserService struct{ users Users }   // *repository.Repo[User] satisfies it
 ```
 
-See [Mocks & fakes](./testing-mock.md) for what to substitute in a test, and
-[Testing: Database](./testing-database.md) for running the real thing against
-sqlite or postgres.
+จะเอาอะไรมาแทนในเทส ดู [Mocks & fakes](./testing-mock.md) ส่วนการรันของจริงกับ sqlite หรือ postgres
+ดู [Testing: Database](./testing-database.md)

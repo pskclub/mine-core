@@ -1,10 +1,11 @@
 # Links
 
-A presigned URL lets a client read or write **one** object, for a limited time,
-without credentials. It is the mechanism that keeps large files out of your
-service entirely.
+presigned URL ให้ client อ่านหรือเขียน object **ตัวเดียว** ได้ในเวลาจำกัด โดยไม่ต้องมี credential
+กลไกนี้คือสิ่งที่ทำให้ไฟล์ใหญ่ไม่ต้องผ่าน service เลย
 
-## Presigned GET (temporary download)
+<a id="presigned-get-temporary-download"></a>
+
+## Presigned GET (ดาวน์โหลดชั่วคราว)
 
 ```go
 url, err := ctx.Storage().PresignGet("docs/1.pdf", 15*time.Minute)
@@ -18,7 +19,7 @@ url, err = ctx.Storage().PresignGet("docs/1.pdf", 15*time.Minute,
     core.StoragePresignOptions{ContentType: "application/octet-stream"})
 ```
 
-The pattern in a handler: check permission, then hand back a link.
+pattern ใน handler คือตรวจสิทธิ์ก่อน แล้วค่อยคืนลิงก์:
 
 ```go
 func DocumentURL(c core.IHTTPContext) error {
@@ -35,46 +36,48 @@ func DocumentURL(c core.IHTTPContext) error {
     if err != nil {
         return err
     }
-    return c.JSON(http.StatusOK, echo.Map{"url": url})
+    return c.JSON(http.StatusOK, map[string]any{"url": url})
 }
 ```
 
-Your service does the authorisation; S3 does the transfer. A 500MB download then
-costs you one request that returns 200 bytes.
+service ตรวจสิทธิ์ ส่วน S3 รับหน้าที่ส่งไฟล์ ดาวน์โหลด 500MB จึงเหลือแค่ request เดียวที่ตอบกลับ
+200 byte
 
-### Choosing the TTL
+<a id="choosing-the-ttl"></a>
 
-A presigned URL is a **bearer token in a query string**. Anyone holding it can
-use it until it expires — it will appear in browser history, in `Referer`
-headers, in the chat message where somebody pasted it, and in whatever logs sat
-in between.
+### เลือก TTL
 
-| TTL | Fits |
+presigned URL คือ **bearer token ที่อยู่ใน query string** ใครถือไว้ก็ใช้ได้จนกว่าจะหมดอายุ
+และมันจะไปโผล่ใน history ของ browser, ใน header `Referer`, ในแชตที่มีคนเอาไปวาง
+และใน log ของทุกอย่างที่อยู่ระหว่างทาง
+
+| TTL | เหมาะกับ |
 |---|---|
-| 1–5 minutes | a link the page uses immediately |
-| 15–60 minutes | something a human will click |
-| hours or days | almost never — use a public object or a proxy endpoint |
+| 1–5 นาที | ลิงก์ที่หน้าเว็บใช้ทันที |
+| 15–60 นาที | ลิงก์ที่คนจะเป็นคนกด |
+| หลายชั่วโมงหรือหลายวัน | แทบไม่ควรใช้เลย ให้ใช้ public object หรือ proxy endpoint แทน |
 
-Short and re-issued beats long and convenient. Re-issuing costs one API call and
-re-checks permission; a long link cannot be revoked at all.
+ลิงก์อายุสั้นที่ออกใหม่ได้ ดีกว่าลิงก์อายุยาวที่สะดวก การออกใหม่เสียแค่ API call เดียวและได้ตรวจสิทธิ์ซ้ำ
+ส่วนลิงก์อายุยาวเพิกถอนไม่ได้เลย
 
-> Signing a URL does **not** read the object, so `PresignGet` on a key that does
-> not exist succeeds and returns a link that 404s. Call `Exists` first if the
-> caller needs to be told now rather than later.
+> การ sign URL **ไม่ได้**อ่าน object ดังนั้น `PresignGet` กับ key ที่ไม่มีอยู่จะสำเร็จ
+> แล้วคืนลิงก์ที่เปิดไปเจอ 404 ถ้า caller ต้องรู้ตั้งแต่ตอนนี้ ไม่ใช่ไปรู้ทีหลัง
+> ให้เรียก `Exists` ก่อน
 
-## Presigned PUT (direct browser upload)
+<a id="presigned-put-direct-browser-upload"></a>
 
-The file never passes through the service:
+## Presigned PUT (upload ตรงจาก browser)
+
+ไฟล์ไม่ผ่าน service เลย:
 
 ```go
 url, err := ctx.Storage().PresignPut("uploads/new.png", 5*time.Minute,
     core.StoragePutOptions{ContentType: "image/png"})
 ```
 
-The client uploading through a `PresignPut` link **must** send the same
-`Content-Type` the link was signed with, or S3 rejects the signature. That is the
-single most common thing to get wrong here, and the error message from S3 says
-almost nothing about it.
+client ที่ upload ผ่านลิงก์จาก `PresignPut` **ต้อง**ส่ง `Content-Type` ตัวเดียวกับที่ใช้ sign ลิงก์
+ไม่อย่างนั้น S3 จะไม่รับ signature นี่คือจุดที่พลาดกันบ่อยที่สุดในเรื่องนี้
+และ error message จาก S3 แทบไม่บอกอะไรเกี่ยวกับมันเลย
 
 ```js
 await fetch(url, {
@@ -84,43 +87,81 @@ await fetch(url, {
 })
 ```
 
-### The full flow
+::: warning
+**bucket ต้องตั้ง CORS ก่อน** ไม่อย่างนั้น browser จะไม่ยอมส่ง (PUT มี preflight เสมอ) นี่คือ CORS ของ *bucket*
+`HTTPOptions.AllowOrigins` ของ service ไม่เกี่ยว:
+
+```json
+[{
+  "AllowedOrigins": ["https://app.example.com"],
+  "AllowedMethods": ["PUT", "POST"],
+  "AllowedHeaders": ["*"]
+}]
+```
+:::
+
+ตัวที่ถูก sign ไปกับลิงก์มีแค่ `ContentType`, `CacheControl` และ `Public` ส่วน
+`Attachment`, `ContentDisposition`, `ContentEncoding` และ `Metadata` **ไม่มีผล**
+เพราะ S3 จะบังคับให้ client ส่งทุกตัวซ้ำให้ตรงเป๊ะ แต่ URL ไม่มีที่ให้บอกเรื่องนี้
+ถ้าต้องการ metadata ให้ใช้ [presigned POST](#presigned-post-browser-upload-with-a-policy)
+และถ้าต้องการตั้งชื่อไฟล์ตอนดาวน์โหลด ให้ใส่ตอน sign GET
+
+<a id="the-full-flow"></a>
+
+### Flow ทั้งหมด
 
 ```go
+type UploadSlotRequest struct {
+    ContentType *string `json:"content_type"`
+}
+
+func (r *UploadSlotRequest) Valid(ctx core.IContext) core.IError {
+    v := valid.New(ctx)
+    v.Str("content_type", r.ContentType).Required().In("image/png", "image/jpeg")
+    return v.Error()
+}
+
+type ConfirmUploadRequest struct {
+    Key *string `json:"key"`
+}
+
+func (r *ConfirmUploadRequest) Valid(ctx core.IContext) core.IError {
+    v := valid.New(ctx)
+    v.Str("key", r.Key).Required()
+    return v.Error()
+}
+
 // 1. the client asks for a slot; the service decides the key
 func RequestUpload(c core.IHTTPContext) error {
-    var body struct {
-        ContentType string `json:"content_type" validate:"required,oneof=image/png image/jpeg"`
-    }
-    if err := c.BindWithValidate(&body); err != nil {
+    var req UploadSlotRequest
+    if err := c.BindWithValidate(&req); err != nil {
         return err
     }
 
     key := fmt.Sprintf("tenants/%s/uploads/%s", c.GetUser().ID, utils.NewUUID())
 
     url, err := c.Storage().PresignPut(key, 5*time.Minute,
-        core.StoragePutOptions{ContentType: body.ContentType})
+        core.StoragePutOptions{ContentType: *req.ContentType})
     if err != nil {
         return err
     }
-    return c.JSON(http.StatusOK, echo.Map{"url": url, "key": key})
+    return c.JSON(http.StatusOK, map[string]any{"url": url, "key": key})
 }
 
 // 2. the client PUTs the file straight to S3
 
 // 3. the client tells the service it is done; the service verifies
 func ConfirmUpload(c core.IHTTPContext) error {
-    var body struct {
-        Key string `json:"key" validate:"required"`
-    }
-    if err := c.BindWithValidate(&body); err != nil {
+    var req ConfirmUploadRequest
+    if err := c.BindWithValidate(&req); err != nil {
         return err
     }
-    if !strings.HasPrefix(body.Key, "tenants/"+c.GetUser().ID+"/") {
+    key := *req.Key
+    if !strings.HasPrefix(key, "tenants/"+c.GetUser().ID+"/") {
         return c.NewError(nil, errmsgs.Forbidden)   // not this user's key
     }
 
-    info, err := c.Storage().Stat(body.Key)
+    info, err := c.Storage().Stat(key)
     if errors.Is(err, core.ErrObjectNotFound) {
         return c.NewError(err, errmsgs.BadRequest)  // nothing was uploaded
     }
@@ -128,34 +169,32 @@ func ConfirmUpload(c core.IHTTPContext) error {
         return err
     }
     if info.Size > 10<<20 {
-        _ = c.Storage().Delete(body.Key)
+        _ = c.Storage().Delete(key)
         return c.NewError(nil, emsgs.FileTooLarge)
     }
 
-    doc := Document{Key: body.Key, Size: info.Size, Type: info.ContentType}
+    doc := Document{Key: key, Size: info.Size, Type: info.ContentType}
     return repository.New[Document](c).Create(&doc)
 }
 ```
 
-Three things that flow gets right:
+มีสามเรื่องที่ flow นี้ทำถูก:
 
-- **The service chooses the key.** A client that names its own key can overwrite
-  somebody else's object.
-- **Step 3 re-checks ownership from the key**, because step 2 happened without
-  the service watching.
-- **`Stat` verifies the upload actually happened**, and its size — the only size
-  limit you can enforce after the fact, since the bytes never came through you.
+- **service เป็นคนเลือก key** ถ้าให้ client ตั้ง key เอง client จะเขียนทับ object ของคนอื่นได้
+- **ขั้นที่ 3 ตรวจความเป็นเจ้าของจาก key อีกครั้ง** เพราะขั้นที่ 2 เกิดขึ้นโดยที่ service ไม่ได้เห็น
+- **`Stat` ยืนยันว่ามีการ upload เกิดขึ้นจริง** และบอกขนาดด้วย ซึ่งเป็นการจำกัดขนาดแบบเดียว
+  ที่บังคับย้อนหลังได้ เพราะ byte ไม่เคยผ่าน service
 
-A presigned PUT cannot enforce a maximum size. If that matters, use a presigned
-**POST** (below), which can.
+presigned PUT บังคับขนาดสูงสุดไม่ได้ ถ้าเรื่องนี้สำคัญ ให้ใช้ presigned **POST** (ข้างล่าง) ซึ่งทำได้
 
-## Presigned POST (browser upload with a policy)
+<a id="presigned-post-browser-upload-with-a-policy"></a>
 
-A presigned POST is an upload form instead of a URL: the browser sends the file as
-`multipart/form-data` together with the fields the service signed. What makes it
-worth the extra fields is the **policy** baked into the signature — rules the
-bucket itself enforces, so a link handed to a browser cannot be used to upload
-five gigabytes of the wrong thing:
+## Presigned POST (upload จาก browser แบบมี policy)
+
+presigned POST เป็น form สำหรับ upload ไม่ใช่ URL: browser ส่งไฟล์เป็น `multipart/form-data`
+พร้อม field ที่ service sign ไว้ ที่คุ้มกับ field ที่เพิ่มมาคือ **policy** ที่ฝังอยู่ใน signature
+เป็นกฎที่ตัว bucket บังคับเอง ลิงก์ที่ส่งให้ browser
+จึงเอาไป upload ไฟล์ผิดประเภทขนาดห้ากิกะไบต์ไม่ได้:
 
 ```go
 form, err := ctx.Storage().PresignPost("uploads/"+userID+"/avatar.png", 5*time.Minute,
@@ -166,8 +205,8 @@ form, err := ctx.Storage().PresignPost("uploads/"+userID+"/avatar.png", 5*time.M
     })
 ```
 
-`form.URL` is where to post and `form.Fields` are the fields to send **before the
-file** — the order matters to S3, and `file` must be last:
+`form.URL` คือที่ที่ต้อง post ไป ส่วน `form.Fields` คือ field ที่ต้องส่ง**ก่อนไฟล์**
+ลำดับมีผลกับ S3 และ `file` ต้องอยู่ท้ายสุด:
 
 ```js
 const body = new FormData()
@@ -176,31 +215,33 @@ body.append('file', file)                      // last
 await fetch(form.url, { method: 'POST', body })   // 201 on success
 ```
 
-Options:
+Option ที่มี:
 
-| Field | Effect |
+| Field | ผล |
 |---|---|
-| `ContentType` / `ContentTypePrefix` | the type the upload must declare, exactly or by prefix (`image/`) |
-| `MinSize` / `MaxSize` | body size range in bytes (`content-length-range`) |
-| `KeyPrefix` | the key becomes a folder: the client names the file and S3 fills in `${filename}` — the policy only requires the prefix |
-| `Metadata` | `x-amz-meta-*` fields the upload must carry |
-| `SuccessRedirect` | send the browser here afterwards (a plain HTML form); empty answers `201` |
-| `CacheControl`, `Public` | stored on the object, same caveats as `StoragePutOptions` |
+| `ContentType` / `ContentTypePrefix` | ชนิดที่ upload ต้องประกาศ แบบตรงตัวหรือแบบ prefix (`image/`) |
+| `MinSize` / `MaxSize` | ช่วงขนาดของ body เป็น byte (`content-length-range`) |
+| `KeyPrefix` | key กลายเป็น folder: client เป็นคนตั้งชื่อไฟล์ แล้ว S3 เอาไปแทนที่ `${filename}` ส่วน policy บังคับแค่ prefix |
+| `Metadata` | field `x-amz-meta-*` ที่ upload ต้องแนบมา |
+| `SuccessRedirect` | ส่ง browser มาที่นี่หลัง upload เสร็จ (form HTML ธรรมดา) ถ้าเว้นว่างจะตอบ `201` |
+| `CacheControl`, `Public` | เก็บไว้กับ object มีข้อควรระวังเหมือน `StoragePutOptions` |
 
-Choose POST over PUT when the uploader is a **browser you do not control**: it
-works from a plain `<form>` with no JavaScript, there is no CORS preflight to
-configure, and the size and type limits hold even if the link leaks. PUT stays the
-simpler choice for server-to-server transfers and clients you own.
+เลือก POST แทน PUT เมื่อฝั่งที่ upload เป็น **browser ที่เราควบคุมไม่ได้** เพราะใช้จาก `<form>`
+ธรรมดาได้โดยไม่ต้องมี JavaScript และข้อจำกัดเรื่องขนาดกับชนิดยังมีผลแม้ลิงก์จะหลุดออกไป
 
-`NewMemoryStorage` answers the same shape, with the policy written into the
-`policy` field as plain JSON, so a test can assert on what the upload would have
-been held to without signing anything.
+`<form>` ธรรมดาไม่ต้องใช้ CORS แต่ `fetch` แบบตัวอย่างข้างบนต้องใช้: ไม่มี preflight ก็จริง ไฟล์ขึ้นไปถึง bucket ได้
+แต่ถ้า bucket ไม่ได้[ตั้ง CORS](#presigned-put-direct-browser-upload) browser จะไม่ให้อ่านคำตอบ `fetch` จึง error ทั้งที่ upload สำเร็จแล้ว
+
+ส่วนการส่งระหว่าง server ด้วยกันและ client ที่เราเป็นเจ้าของ PUT ยังง่ายกว่า
+
+`NewMemoryStorage` ตอบกลับมาในรูปเดียวกัน โดยเขียน policy ลงใน field `policy` เป็น JSON ธรรมดา
+test จึง assert ได้ว่า upload จะโดนบังคับอะไรบ้าง โดยไม่ต้อง sign อะไรเลย
 
 ## Public URLs
 
-For objects that are public anyway, `PublicURL` builds the unsigned address —
-from `S3_PUBLIC_URL` when set, so a CDN in front of the bucket is one config key
-rather than a code change:
+สำหรับ object ที่เป็น public อยู่แล้ว `PublicURL` จะสร้างที่อยู่แบบไม่ sign ให้ ถ้าตั้ง
+`S3_PUBLIC_URL` ไว้ก็ใช้ค่านั้นเป็นฐาน การเอา CDN มาวางหน้า bucket จึงเป็นแค่ config ตัวเดียว
+ไม่ต้องแก้โค้ด:
 
 ```go
 url := ctx.Storage().PublicURL("avatars/u1.png")
@@ -210,24 +251,25 @@ url := ctx.Storage().PublicURL("avatars/u1.png")
 S3_PUBLIC_URL=https://cdn.example.com
 ```
 
-`PublicURL` says **nothing** about whether the object is actually readable — it
-is a string built from configuration, not a permission check. Whether it works is
-the bucket policy's decision.
+`PublicURL` **ไม่ได้บอก**ว่า object อ่านได้จริงหรือไม่ มันเป็นแค่ string ที่ประกอบจาก config
+ไม่ใช่การตรวจสิทธิ์ จะเปิดได้หรือไม่ bucket policy เป็นคนตัดสิน
 
-| Use | For |
+| ใช้ | กับ |
 |---|---|
-| `PublicURL` | avatars, logos, marketing assets — anything genuinely public |
-| `PresignGet` | anything where the answer to "who can read this" is not "everyone" |
+| `PublicURL` | avatar, logo, ไฟล์ของฝั่ง marketing และทุกอย่างที่เป็น public จริงๆ |
+| `PresignGet` | ทุกอย่างที่คำตอบของ "ใครอ่านได้บ้าง" ไม่ใช่ "ทุกคน" |
 
-Public objects are also the ones that benefit most from a long `CacheControl` at
-[upload time](./storage-upload.md#cachecontrol) — with a CDN in front, they stop
-reaching the bucket at all.
+public object ยังเป็นกลุ่มที่ได้ประโยชน์ที่สุดจากการตั้ง `CacheControl` ยาวๆ
+[ตอน upload](./storage-upload.md#cachecontrol) เพราะถ้ามี CDN อยู่ข้างหน้า request
+จะไม่ไปถึง bucket เลย
 
-## Presigning from a background context
+<a id="presigning-from-a-background-context"></a>
 
-Signing is local — it makes no network call — so it works from any context. But
-the handle is still request-bound, and a URL signed for 15 minutes outlives the
-request that produced it, which is fine: the *link* carries no context.
+## Presign จาก background context
+
+การ sign ทำในเครื่อง ไม่มี network call จึงทำได้จาก context ไหนก็ได้ ส่วน handle ยังผูกกับ request
+อยู่เหมือนเดิม และ URL ที่ sign ไว้ 15 นาทีก็อายุยาวกว่า request ที่สร้างมัน ซึ่งไม่เป็นไร
+เพราะตัว*ลิงก์*ไม่ได้พก context ไปด้วย
 
 ```go
 // a job that emails a download link
@@ -235,6 +277,5 @@ url, err := ctx.Storage().WithContext(context.Background()).
     PresignGet(key, time.Hour, core.StoragePresignOptions{Attachment: name})
 ```
 
-An hour is at the outer edge of reasonable. Prefer emailing a link to *your*
-endpoint, which checks permission and re-signs a short URL each time it is
-clicked.
+หนึ่งชั่วโมงคือสุดขอบที่ยังพอรับได้แล้ว ทางที่ดีกว่าคือส่งอีเมลเป็นลิงก์มาที่ endpoint *ของเราเอง*
+ซึ่งตรวจสิทธิ์และ sign URL อายุสั้นให้ใหม่ทุกครั้งที่กด

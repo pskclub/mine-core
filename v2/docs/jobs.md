@@ -1,15 +1,16 @@
 # Jobs
 
-A job is a named function you can put on a schedule **and** run by hand, with
-parameters. Every run — scheduled, manual, retried or replayed — becomes a
-`JobRun` record you can query, watch, cancel and re-run.
+job คือฟังก์ชันที่มีชื่อ ตั้งเวลาให้รันก็ได้ **และ** สั่งรันเองก็ได้ พร้อม parameter
+ทุก run — ไม่ว่าจะมาตามเวลา, สั่งเอง, retry หรือ replay — กลายเป็น record `JobRun`
+ที่ query, เฝ้าดู, ยกเลิก และรันซ้ำได้
 
-> Migrating from the old scheduler? `AddByCron` / `AddByDuration` and the
-> `JobFunc` signature are unchanged. What changed is that a tick now *queues* a
-> run instead of calling your function directly, so scheduled jobs get status and
-> logs for free.
+> ถ้าย้ายมาจาก scheduler ตัวเดิม: `AddByCron` / `AddByDuration` และ signature ของ
+> `JobFunc` ไม่เปลี่ยน สิ่งที่เปลี่ยนคือ tick จะ *เอา run เข้าคิว* แทนที่จะเรียกฟังก์ชันตรงๆ
+> job ที่ตั้งเวลาไว้จึงได้ status และ log มาโดยไม่ต้องทำอะไรเพิ่ม
 
-## The shape of it
+<a id="the-shape-of-it"></a>
+
+## ภาพรวมการทำงาน
 
 ```
   cron tick ──┐
@@ -18,10 +19,12 @@ parameters. Every run — scheduled, manual, retried or replayed — becomes a
                                                    └─► IJobStore (status, logs)
 ```
 
-The scheduler never executes anything; it only enqueues. That is why manual and
-scheduled runs behave identically — there is one code path, not two.
+scheduler ไม่เคยรันอะไรเอง มันแค่ enqueue run ที่สั่งเองกับ run ตามเวลาจึงทำงานเหมือนกันทุกอย่าง
+เพราะมี code path เดียว ไม่ใช่สอง
 
-## What this section covers
+<a id="what-this-section-covers"></a>
+
+## ในหมวดนี้มีอะไรบ้าง
 
 | Page | |
 |---|---|
@@ -33,14 +36,21 @@ scheduled runs behave identically — there is one code path, not two.
 | [Scheduler (Cron)](./scheduler.md) | ตัว tick ที่ป้อนงานเข้า runner |
 | [Testing](./testing-jobs.md) | รัน job ในเทสโดยไม่ต้องมี worker จริง |
 
-## Smallest useful setup
+<a id="smallest-useful-setup"></a>
+
+## setup ที่เล็กที่สุดที่ใช้งานได้จริง
 
 ```go
+bangkok, err := time.LoadLocation("Asia/Bangkok")
+if err != nil {
+    log.Fatal(err)
+}
+
 reg := core.NewJobRegistry()
 
 _ = reg.Register(core.JobDef{
     Name:     "nightly-report",
-    Schedule: core.Cron("0 2 * * *"),
+    Schedule: core.CronIn(bangkok, "0 2 * * *"),   // ตี 2 เวลาไทย ไม่ว่า container จะตั้ง TZ เป็นอะไร
 }, func(c core.ICronjobContext) error {
     c.Log().Info("building report")
     return nil
@@ -53,7 +63,11 @@ sc, _ := core.NewScheduler(app, runner)
 _ = sc.Start()
 ```
 
-Run it by hand, right now:
+`core.Cron("0 2 * * *")` ที่ไม่บอก timezone อ่านตามเวลาของ process ซึ่งใน container มักเป็น UTC (ตี 2 กลายเป็น
+9 โมงเช้าไทย) ถ้ามี job ตามเวลาหลายตัว ตั้งครั้งเดียวทั้ง scheduler ด้วย
+[`core.WithSchedulerLocation(bangkok)`](./scheduler.md#timezone) แล้วใช้ `core.Cron` ได้ตามปกติ
+
+สั่งรันเองเดี๋ยวนี้เลย:
 
 ```go
 run, err := runner.Trigger(ctx, "nightly-report", nil, core.TriggerOptions{By: userID})
@@ -65,7 +79,7 @@ worker 4 ตัว, timeout 5 นาที, ไม่ retry, ไม่เก็�
 เพิ่ม option สองบรรทัด
 
 `Trigger` ใน `core.DBTransaction` จะรอ commit ก่อนส่ง run เข้า queue ถ้า rollback job ไม่ถูกรัน
-ดู[Context transactions: JobRunner ใน transaction](./database-context-transactions.md#jobrunner-ใน-transaction)
+ดู[Context transactions: JobRunner ใน transaction](./database-context-transactions-reference.md#jobrunner-ใน-transaction)
 
 ## Jobs หรือเครื่องมืออื่น
 
@@ -92,7 +106,7 @@ type ReportParams struct {
 _ = core.RegisterJob(reg, core.JobDef{
     Name:        "sales-report",
     Description: "สรุปยอดขายรายวัน",
-    Schedule:    core.Cron("0 2 * * *"),
+    Schedule:    core.CronIn(bangkok, "0 2 * * *"),
     Queue:       "heavy",
     Timeout:     10 * time.Minute,
     MaxAttempts: 3,
@@ -126,16 +140,16 @@ run, _ := runner.Trigger(ctx, "sales-report", &ReportParams{Date: &d},
 
 ## Examples
 
-Runnable, one file per topic, in [`examples/jobs/`](../examples/jobs/):
+ตัวอย่างที่รันได้จริง ไฟล์ละหนึ่งหัวข้อ อยู่ใน [`examples/jobs/`](../examples/jobs/):
 
-| file | topic |
+| ไฟล์ | หัวข้อ |
 |---|---|
-| `01_basic.go` | scheduled and manual-only jobs |
-| `02_params.go` | typed, validated parameters |
-| `03_concurrency.go` | limits and the three overlap policies |
-| `04_stop.go` | cancellable jobs, pause, shutdown |
-| `05_logs.go` | log policies, live tail, reading logs |
+| `01_basic.go` | job ที่ตั้งเวลา และ job ที่สั่งรันเองอย่างเดียว |
+| `02_params.go` | parameter ที่มี type และผ่าน validation |
+| `03_concurrency.go` | การจำกัดจำนวน และสามนโยบายเมื่อ run ทับกัน |
+| `04_stop.go` | job ที่ยกเลิกได้, pause, shutdown |
+| `05_logs.go` | นโยบาย log, live tail, การอ่าน log |
 | `06_replay.go` | replay, retry, idempotency |
-| `07_store.go` | durable runs, custom tables, reporting |
-| `08_http_admin.go` | the admin API |
-| `09_cluster.go` | what changes with more than one replica |
+| `07_store.go` | run ที่ไม่หายเมื่อ restart, ตั้งชื่อตารางเอง, ทำรายงาน |
+| `08_http_admin.go` | admin API |
+| `09_cluster.go` | อะไรเปลี่ยนไปเมื่อมีมากกว่าหนึ่ง replica |

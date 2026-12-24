@@ -1,14 +1,16 @@
 # Recipes
 
-Complete shapes for what a service actually does with the Mongo repository.
+ตัวอย่างแบบครบทั้งตัวของงานที่ service ทำกับ Mongo repository จริงๆ
 
-## A list endpoint
+<a id="a-list-endpoint"></a>
+
+## endpoint แบบ list
 
 ```go
 func ListOrders(c core.IHTTPContext) error {
     opts := c.GetPageOptionsWithAllowed("created_at", "total", "status")
 
-    repo := mongorepo.New[Order](c).Eq("tenant_id", c.GetUser().TenantID)
+    repo := mongorepo.New[Order](c).Eq("tenant_id", c.GetUser().Data["tenant_id"])
 
     if status := c.QueryParam("status"); status != "" {
         repo = repo.Eq("status", status)
@@ -25,22 +27,23 @@ func ListOrders(c core.IHTTPContext) error {
 }
 ```
 
-`Search` escapes the term, so a user typing `.*` searches for those characters
-rather than scanning the collection. The chain's `Sort` is the default; the
-request's `order_by` wins when it is present.
+`Search` escape คำค้นให้ คนที่พิมพ์ `.*` จึงได้ค้นหาตัวอักษรนั้นจริงๆ ไม่ใช่สแกนทั้ง collection
+`Sort` ใน chain คือค่า default ถ้า request มี `order_by` มา ค่าใน request ชนะ
 
-## Get one, with a 404
+<a id="get-one-with-a-404"></a>
+
+## ดึงตัวเดียว ไม่เจอตอบ 404
 
 ```go
 func GetOrder(c core.IHTTPContext) error {
     order, err := mongorepo.New[Order](c).
-        Eq("tenant_id", c.GetUser().TenantID).
+        Eq("tenant_id", c.GetUser().Data["tenant_id"]).
         ByID(c.Param("id")).
         FindOne()
 
     switch {
     case errors.Is(err, core.ErrDocumentNotFound):
-        return c.NewError(err, errmsgs.OrderNotFound)
+        return c.NewError(err, emsgs.OrderNotFound)
     case err != nil:
         return err
     }
@@ -48,18 +51,18 @@ func GetOrder(c core.IHTTPContext) error {
 }
 ```
 
-The tenant condition is in the query, so another tenant's id is a 404 rather than
-a 403 — and `ByID` parses the hex id, which is what stops a string filter from
-silently matching nothing.
+เงื่อนไข tenant อยู่ใน query เลย id ของ tenant อื่นจึงเป็น 404 ไม่ใช่ 403 ส่วน `ByID` parse hex id ให้
+จึงไม่เกิดกรณีที่ filter ด้วย string แล้วไม่ตรงกับอะไรเลยโดยไม่มีอะไรบอก
 
-## Tenant scoping in one place
+<a id="tenant-scoping-in-one-place"></a>
 
-There are no GORM-style scopes here, but a base query is a value — build it once
-and branch it:
+## จำกัด tenant ไว้ที่เดียว
+
+ที่นี่ไม่มี scope แบบ GORM แต่ query ตั้งต้นเป็น value ธรรมดา สร้างครั้งเดียวแล้วแตกแขนงได้:
 
 ```go
 func orders(c core.IHTTPContext) *mongorepo.Repo[Order] {
-    return mongorepo.New[Order](c).Eq("tenant_id", c.GetUser().TenantID)
+    return mongorepo.New[Order](c).Eq("tenant_id", c.GetUser().Data["tenant_id"])
 }
 ```
 
@@ -68,10 +71,11 @@ paid, _  := orders(c).Eq("status", "paid").Count()
 recent,_ := orders(c).Sort("-created_at").Limit(10).FindAll()
 ```
 
-Copy-on-write is what makes this safe: neither branch can see the other's
-conditions.
+ที่ปลอดภัยก็เพราะ copy-on-write แต่ละแขนงมองไม่เห็นเงื่อนไขของอีกแขนง
 
-## Check-then-act, without the race
+<a id="check-then-act-without-the-race"></a>
+
+## ตรวจก่อนทำ โดยไม่มี race
 
 ```go
 // ❌ two requests can both pass the check
@@ -87,14 +91,16 @@ if err != nil {
     return err
 }
 if res.Matched == 0 {
-    return c.NewError(nil, errmsgs.OrderNotCancellable)
+    return c.NewError(nil, emsgs.OrderNotCancellable)
 }
 ```
 
-A single-document write is already atomic in Mongo, so putting the condition in
-the filter needs no transaction and no lock.
+การเขียน document เดียวใน Mongo เป็น atomic อยู่แล้ว พอเอาเงื่อนไขไปไว้ใน filter
+จึงไม่ต้องใช้ transaction และไม่ต้องใช้ lock
 
-## Claiming work from a queue collection
+<a id="claiming-work-from-a-queue-collection"></a>
+
+## จองงานจาก collection ที่ใช้เป็นคิว
 
 ```go
 job, err := mongorepo.New[Job](ctx).
@@ -115,10 +121,12 @@ case err != nil:
 // job is the document *after* the change — the repository defaults ReturnNew
 ```
 
-One operation, so exactly one worker wins. `Sort` decides which document is
-claimed. Index `{status: 1, run_at: 1}` or every poll is a collection scan.
+เป็น operation เดียว จึงมี worker ที่ชนะแค่ตัวเดียวเสมอ `Sort` ตัดสินว่าจะจอง document ไหน
+ต้องมี index `{status: 1, run_at: 1}` ไม่อย่างนั้นทุกรอบที่ poll คือการสแกนทั้ง collection
 
-## Counters that do not lose updates
+<a id="counters-that-do-not-lose-updates"></a>
+
+## ตัวนับที่ update ไม่หาย
 
 ```go
 users.ByID(id).Inc("login_count", 1)
@@ -128,19 +136,21 @@ users.ByID(id).Pull("device_ids", deviceID)
 users.ByID(id).Unset("reset_token", "reset_sent_at")
 ```
 
-Never read-modify-write a number. `$inc` is atomic; `u.Credits - n` written back
-is not.
+อย่าอ่านตัวเลขมาแก้แล้วเขียนกลับเด็ดขาด `$inc` เป็น atomic แต่ `u.Credits - n`
+ที่เขียนกลับไปไม่ใช่
 
-To refuse going negative, put the condition in the filter and read `Matched`:
+ถ้าไม่ให้ติดลบ ให้ใส่เงื่อนไขไว้ใน filter แล้วอ่าน `Matched`:
 
 ```go
 res, _ := users.ByID(id).Gte("credits", n).Inc("credits", -n)
 if res.Matched == 0 {
-    return c.NewError(nil, errmsgs.InsufficientCredits)
+    return c.NewError(nil, emsgs.InsufficientCredits)
 }
 ```
 
-## Bulk import
+<a id="bulk-import"></a>
+
+## import ทีละมากๆ
 
 ```go
 func Import(ctx core.IContext, rows []User) core.IError {
@@ -157,7 +167,7 @@ func Import(ctx core.IContext, rows []User) core.IError {
 }
 ```
 
-To skip rows that already exist, upsert them unordered in one round trip:
+ถ้าจะข้ามแถวที่มีอยู่แล้ว ให้ upsert แบบ unordered ใน round trip เดียว:
 
 ```go
 models := make([]mongo.WriteModel, 0, len(rows))
@@ -170,10 +180,12 @@ for _, r := range rows {
 res, err := mongorepo.New[User](ctx).BulkWrite(models, false)
 ```
 
-`$setOnInsert` writes only when the document is created, so re-running the import
-does not overwrite edits made since. Unordered keeps going past a failure.
+`$setOnInsert` เขียนเฉพาะตอนที่ document ถูกสร้าง รัน import ซ้ำจึงไม่ทับสิ่งที่แก้ไว้หลังจากนั้น
+ส่วนแบบ unordered จะทำต่อไปแม้มีบางตัว fail
 
-## Streaming an export
+<a id="streaming-an-export"></a>
+
+## export แบบ stream
 
 ```go
 err := mongorepo.New[Order](ctx).
@@ -184,10 +196,12 @@ err := mongorepo.New[Order](ctx).
     })
 ```
 
-`Each` uses a cursor and holds one batch, so memory does not grow with the
-collection. `FindAll` would materialise all of it.
+`Each` ใช้ cursor และถือข้อมูลแค่ batch เดียว memory จึงไม่โตตาม collection
+ถ้าใช้ `FindAll` จะโหลดขึ้นมาทั้งหมด
 
-## A dashboard in one round trip
+<a id="a-dashboard-in-one-round-trip"></a>
+
+## dashboard ใน round trip เดียว
 
 ```go
 type dashboard struct {
@@ -211,28 +225,29 @@ err := mongorepo.Aggregate[bson.M](orders(c)).
     Into(&out)
 ```
 
-Three answers, one pass over the data, one round trip. See
-[Pipelines](./mongo-repository-aggregation.md).
+สามคำตอบ อ่านข้อมูลรอบเดียว round trip เดียว ดู [Pipelines](./mongo-repository-aggregation.md)
 
-## Embedding versus referencing
+<a id="embedding-versus-referencing"></a>
 
-The modelling decision that decides how much of this page you need:
+## ฝังไว้หรืออ้างถึง
 
-| Embed | Reference |
+การออกแบบ model ข้อนี้เป็นตัวกำหนดว่าจะต้องใช้เนื้อหาในหน้านี้มากแค่ไหน:
+
+| ฝังไว้ข้างใน | อ้างถึง |
 |---|---|
-| the child is only ever read with the parent | the child is queried on its own |
-| the pair must stay consistent | the child is large, or unbounded in number |
-| the child list is bounded | the child is shared by several parents |
+| ลูกถูกอ่านพร้อมแม่เท่านั้น | ลูกถูก query แยกเอง |
+| สองฝั่งต้องตรงกันเสมอ | ลูกมีขนาดใหญ่ หรือมีจำนวนไม่จำกัด |
+| จำนวนลูกมีเพดาน | ลูกถูกใช้ร่วมกันโดยแม่หลายตัว |
 
-Embedding is what makes a single-document write atomic — no transaction needed.
-An order with its line items embedded updates consistently by construction; the
-same data in two collections needs
-[a transaction](./mongo-transactions.md) and a replica set.
+การฝังทำให้เขียน document เดียวแล้วเป็น atomic ไม่ต้องใช้ transaction order ที่ฝังรายการสินค้าไว้ในตัว
+จึง update ได้ตรงกันเสมอโดยโครงสร้างของมันเอง ข้อมูลเดียวกันถ้าอยู่สอง collection
+ต้องใช้ [transaction](./mongo-transactions.md) และ replica set
 
-A 16MB document limit is the hard ceiling, and an array that grows without bound
-hits problems long before it.
+document มีเพดานตายตัวที่ 16MB และ array ที่โตไม่จำกัดจะเจอปัญหาก่อนถึงเพดานนั้นนานมาก
 
-## Indexes at startup
+<a id="indexes-at-startup"></a>
+
+## สร้าง index ตอน start
 
 ```go
 func ensureIndexes(ctx core.IContext) error {
@@ -250,11 +265,12 @@ func ensureIndexes(ctx core.IContext) error {
 }
 ```
 
-Every query in this page's recipes has an index behind it. Adding them at the
-same time as the query is the only reliable moment — see
-[Indexes](./mongo-indexes.md).
+ทุก query ในตัวอย่างของหน้านี้มี index รองรับ จังหวะเดียวที่เชื่อได้ว่า index จะถูกเพิ่มจริง
+คือเพิ่มพร้อมกับตอนเขียน query ดู [Indexes](./mongo-indexes.md)
 
-## A service that is easy to test
+<a id="a-service-that-is-easy-to-test"></a>
+
+## service ที่ test ง่าย
 
 ```go
 type Orders interface {
@@ -265,5 +281,5 @@ type Orders interface {
 type OrderService struct{ orders Orders }
 ```
 
-Fakes cover the logic; a real Mongo covers the queries. There is no in-memory
-Mongo on purpose — see [the repository page](./mongo-repository.md#mocking).
+fake ใช้ทดสอบ logic ส่วน Mongo จริงใช้ทดสอบ query ตั้งใจไม่มี Mongo แบบ in-memory ให้
+ดู[หน้า repository](./mongo-repository.md#mocking)

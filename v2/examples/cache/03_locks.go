@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"time"
 
@@ -64,13 +65,20 @@ func runLocks(ctx core.IContext) {
 // of the work, double it, and Extend when the work can outrun the bet. The
 // default, when no TTL is given, is 30 seconds.
 func longRunningExport(ctx core.IContext, tenantID string) core.IError {
-	lock, err := ctx.Cache().Lock("export:"+tenantID, 2*time.Minute)
+	// Unlock runs on the context the cache handle is bound to. On the request's
+	// own, a cancelled export could not reach redis to release the lock, and it
+	// would stay held until its TTL. The work below still stops with ctx.
+	locks := ctx.Cache().WithContext(context.WithoutCancel(ctx))
+	lock, err := locks.Lock("export:"+tenantID, 2*time.Minute)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = lock.Unlock() }()
 
 	for chunk := range 3 {
+		if err := ctx.Err(); err != nil {
+			return core.Wrap(err, "export")
+		}
 		if err := lock.Extend(2 * time.Minute); err != nil {
 			// core.ErrLockLost: the work is no longer protected and another
 			// worker may already be doing it. Stop — this is not a hiccup to

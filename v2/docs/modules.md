@@ -107,7 +107,7 @@ func (m *Module) Jobs(reg *core.JobRegistry) core.IError {
 func (m *Module) Cron(sc *core.Scheduler) core.IError {
     return sc.Add(core.JobDef{
         Name:     "note.cleanup",
-        Schedule: core.Cron("0 3 * * *"),
+        Schedule: core.Cron("0 3 * * *"),   // timezone มาจาก WithSchedulerLocation ของ scheduler
     }, handler.Cleanup)
 }
 ```

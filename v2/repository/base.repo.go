@@ -298,6 +298,17 @@ func (r *Repo[M]) Updates(values any) core.IError {
 	return nil
 }
 
+// UpdateColumn is Update without hooks and without touching updated_at.
+func (r *Repo[M]) UpdateColumn(column string, value any) core.IError {
+	return mapErr(r.session().UpdateColumn(column, value).Error)
+}
+
+// UpdateColumns is Updates without hooks and without touching updated_at: for a
+// write that is not an edit of the record, such as a counter or a last-seen.
+func (r *Repo[M]) UpdateColumns(values any) core.IError {
+	return mapErr(r.session().UpdateColumns(values).Error)
+}
+
 // Delete soft-deletes matching records.
 func (r *Repo[M]) Delete(conds ...any) core.IError {
 	if err := r.session().Delete(new(M), conds...).Error; err != nil {
@@ -399,6 +410,10 @@ func mapErr(err error) core.IError {
 		// raised by a hook or a Transaction callback: it already says what
 		// went wrong and with which status, so it is the answer
 		return ie
+	case errors.Is(err, context.Canceled):
+		// the request this query belonged to is gone, and the driver stopped it
+		// as asked: as a DBError every closed tab is a database incident
+		return core.WrapAs(err, errmsgs.RequestCanceled, "repository")
 	case strings.Contains(err.Error(), "invalid input syntax for type uuid"):
 		// driver-specific fallback; still surfaces as not-found like v1
 		return errmsgs.NotFound

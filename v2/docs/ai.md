@@ -10,8 +10,6 @@ v2 มองภาษาโมเดลเป็น **capability หนึ่ง
 | `core.LLMTool` | อยาก **ให้ model เรียกฟังก์ชันของเรา** | [Tool Use](./ai-tools.md) |
 | `core.Embedder(ctx)` | อยากได้ **เวกเตอร์** — semantic search, RAG | [Embeddings](./ai-embeddings.md) |
 
-เหตุผลการออกแบบทั้งหมดอยู่ใน [design/v2/17-ai.md](https://github.com/pskclub/mine-core/blob/master/design/v2/17-ai.md)
-
 ---
 
 ## core ให้อะไร และไม่ให้อะไร

@@ -112,7 +112,9 @@ info, err := app.MQ().DeclareQueue(core.QueueConfig{
 
 ### Dead-letter exchange
 
-⚠️ **ประกาศ DLX ให้ทุก queue ที่ความล้มเหลวของมันมีความหมาย**
+::: warning
+**ประกาศ DLX ให้ทุก queue ที่ความล้มเหลวของมันมีความหมาย**
+:::
 
 ไม่มี DLX แปลว่า message ที่ consumer reject **หายไปเฉยๆ** — ไม่มี log ของ broker
 ไม่มีที่ให้ไปดู ไม่มีทางเล่นซ้ำ ค่าใช้จ่ายของการมี DLX คือคิวเปล่าอีกหนึ่งคิว ค่าใช้จ่ายของ

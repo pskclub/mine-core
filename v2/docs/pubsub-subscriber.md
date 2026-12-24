@@ -1,8 +1,8 @@
 # Subscribers
 
-A subscriber turns channels into handlers, the way the HTTP server turns routes
-into handlers. It owns the subscription, the per-message `IContext`, panic
-recovery, the concurrency limit and the drain on shutdown.
+subscriber จับคู่ channel เข้ากับ handler แบบเดียวกับที่ HTTP server จับคู่ route เข้ากับ handler
+มันดูแลให้ทั้ง subscription, `IContext` ของแต่ละ message, การ recover จาก panic, เพดาน concurrency
+และการรอ handler ที่ค้างอยู่ให้จบตอน shutdown
 
 ```go
 func main() {
@@ -37,9 +37,9 @@ func main() {
 type PubSubHandler func(ctx IContext, msg *PubSubMessage) error
 ```
 
-Each delivery gets a **full `IContext`** in `ModeMQ` — logger, database, cache,
-Sentry scope and its own transaction. So a handler is written the same way a
-handler or a job is, and everything reachable from a request is reachable here.
+message แต่ละตัวได้ **`IContext` เต็มตัว** ใน `ModeMQ` ทั้ง logger, database, cache, Sentry scope
+และ transaction ของตัวเอง จึงเขียนเหมือน HTTP handler หรือ job ทุกอย่าง
+และอะไรที่ใช้ได้จาก request ก็ใช้ได้จากตรงนี้
 
 ```go
 sub.On("order.created", func(ctx core.IContext, msg *core.PubSubMessage) error {
@@ -57,19 +57,22 @@ sub.On("order.created", func(ctx core.IContext, msg *core.PubSubMessage) error {
 })
 ```
 
-### What returning an error does
+<a id="what-returning-an-error-does"></a>
 
-It is logged and reported to Sentry. **It does not redeliver** — there is no
-redelivery in pub/sub, so an error is a record of what went wrong, not a request
-to try again.
+### คืน error แล้วเกิดอะไรขึ้น
 
-A panic ends that message, not the process.
+error จะถูก log และรายงานไป Sentry แต่ **ไม่มีการส่งซ้ำ** เพราะ pub/sub ไม่มีกลไกส่งซ้ำ
+error จึงเป็นบันทึกว่าอะไรพลาด ไม่ใช่คำขอให้ลองใหม่
 
-Which means the error return is for *observability*, and the decision "is this
-worth an alert" is yours. A missing row because the message raced the commit is
-noise; a failing downstream call is not.
+panic จบแค่ message นั้น process ไม่ตายไปด้วย
 
-## Reading the payload
+แปลว่า error ที่คืนมีไว้เพื่อ *observability* และการตัดสินว่า "เรื่องนี้ควร alert ไหม"
+เป็นหน้าที่ของคนเขียน handler
+กรณีหา row ไม่เจอเพราะ message มาถึงก่อน commit เป็นแค่ noise แต่การเรียก service ปลายทางแล้วพังไม่ใช่
+
+<a id="reading-the-payload"></a>
+
+## อ่าน payload
 
 ```go
 user, err := core.BindMessage[User](msg)   // typed, generic
@@ -84,19 +87,20 @@ msg.Pattern   // "order.*" — the glob that matched, for a pattern subscription
 msg.Payload   // []byte
 ```
 
-## Exact channels and patterns
+<a id="exact-channels-and-patterns"></a>
+
+## Channel แบบชื่อตรงตัวและแบบ pattern
 
 ```go
 sub.On("user.updated", handler)       // exact
 sub.OnPattern("order.*", handler)     // glob
 ```
 
-Registering the same channel twice **replaces** the first handler — one handler
-per channel, not a list. If two things need to happen, call both from one
-handler, or run two subscribers.
+ลงทะเบียน channel เดิมซ้ำจะ **แทนที่** handler ตัวแรก เพราะหนึ่ง channel มี handler เดียว ไม่ใช่ list
+ถ้าต้องทำสองอย่าง ให้เรียกทั้งคู่จาก handler เดียว หรือรัน subscriber สองตัว
 
-Under the hood a subscriber opens at most **two** subscriptions — one for all the
-exact names, one for all the globs — rather than one connection per channel.
+เบื้องหลัง subscriber เปิด subscription อย่างมาก **สอง** อัน อันหนึ่งสำหรับชื่อตรงตัวทั้งหมด
+อีกอันสำหรับ glob ทั้งหมด ไม่ได้เปิดหนึ่ง connection ต่อหนึ่ง channel
 
 ## Options
 
@@ -110,40 +114,40 @@ app.NewSubscriber(
 
 ### Concurrency
 
-Concurrency is **1** by default, so messages are handled in the order they
-arrived. Raise it when the handlers are independent:
+default ของ concurrency คือ **1** message จึงถูกจัดการตามลำดับที่มาถึง
+ถ้า handler ไม่ขึ้นต่อกันก็เพิ่มได้:
 
 ```go
 core.WithSubscriberConcurrency(8)
 ```
 
-The read loop stays sequential either way; only the handlers fan out. So raising
-it trades ordering for throughput and nothing else. Keep it at 1 when two
-messages about the *same* entity would race each other — two `user.updated` for
-one user, handled out of order, cache the older one.
+ไม่ว่าจะตั้งเท่าไหร่ read loop ก็ยังทำทีละ message มีแค่ handler ที่กระจายออกไป
+การเพิ่มค่านี้จึงแลกลำดับกับ throughput เท่านั้น ไม่มีอย่างอื่น ให้คงไว้ที่ 1 ถ้า message สองตัวของ entity
+*เดียวกัน* จะแข่งกันเอง เช่น `user.updated` สองตัวของ user คนเดียว ถ้าทำสลับลำดับก็จะ cache ตัวเก่าไว้
 
 ### Timeout
 
-The default is 30 seconds. A handler that overruns has its context cancelled,
-which is what stops a stuck message from holding the only worker forever:
+default คือ 30 วินาที handler ที่เกินเวลาจะโดน cancel context
+message ที่ค้างจึงยึด worker ตัวเดียวที่มีอยู่ไปตลอดไม่ได้:
 
 ```go
 core.WithSubscriberTimeout(5 * time.Second)
 ```
 
-Cancellation is cooperative. The context is cancelled; the handler still has to
-notice — which it does automatically for anything using `ctx` (database queries,
-`Requester`, cache calls) and not at all for a tight loop that never checks.
+การ cancel ต้องอาศัยความร่วมมือ context โดน cancel แล้ว แต่ handler ยังต้องรับรู้เอง
+ซึ่งเกิดขึ้นให้อัตโนมัติกับทุกอย่างที่ใช้ `ctx` (query ลง database, `Requester`, การเรียก cache)
+แต่ไม่เกิดเลยกับ loop ที่วนรัวโดยไม่เคยเช็ก
 
-### A dedicated cache
+<a id="a-dedicated-cache"></a>
+
+### แยก cache เฉพาะ
 
 ```go
 core.WithSubscriberCache("events")
 ```
 
-Worth doing when pub/sub traffic is heavy: a subscriber that falls behind is
-disconnected by redis, and separating it from the instance holding hot keys means
-that pressure does not land on the cache the request path depends on.
+คุ้มที่จะทำเมื่อ pub/sub มี traffic หนัก: subscriber ที่ตามไม่ทันจะโดน redis ตัดการเชื่อมต่อ
+และการแยกออกจาก instance ที่เก็บ hot key ทำให้แรงกดดันนั้นไม่ไปตกกับ cache ที่เส้นทางของ request ต้องพึ่ง
 
 ## Lifecycle
 
@@ -153,34 +157,36 @@ sub.Running()    // has Start run and Stop not
 sub.Stop(ctx)    // idempotent; waits for in-flight handlers up to the deadline
 ```
 
-`Start` is not blocking — the work happens in the background, so a service can
-run an HTTP server and a subscriber in one process.
+`Start` ไม่ block งานเดินอยู่เบื้องหลัง service จึงรัน HTTP server กับ subscriber
+ใน process เดียวกันได้
 
-`app.Shutdown` stops every subscriber it handed out **before** closing the pools
-they read from, waiting for in-flight handlers within the context's deadline.
-That ordering is the point: a subscriber still dispatching against a closed
-connection is a burst of errors on the way out.
+`app.Shutdown` หยุด subscriber ทุกตัวที่มันสร้างให้ **ก่อน** ปิด pool ที่ subscriber อ่านอยู่
+และรอ handler ที่ยังทำงานค้างภายใน deadline ของ context ลำดับนี้คือประเด็นสำคัญ:
+ถ้า subscriber ยังส่งงานให้ handler ต่อทั้งที่ connection ปิดไปแล้ว จะได้ error ออกมาเป็นชุดตอนกำลังปิดตัว
 
 ```go
 defer app.Shutdown(context.Background())
 ```
 
-### Errors from Start
+<a id="errors-from-start"></a>
 
-| Error | Meaning |
+### Error จาก Start
+
+| Error | ความหมาย |
 |---|---|
-| `SUBSCRIBER_EMPTY` | no handlers registered — `Start` before `On` |
-| `SUBSCRIBER_RUNNING` | already started |
-| `PUBSUB_DISABLED` | no cache configured |
+| `SUBSCRIBER_EMPTY` | ยังไม่ได้ลงทะเบียน handler — เรียก `Start` ก่อน `On` |
+| `SUBSCRIBER_RUNNING` | start ไปแล้ว |
+| `PUBSUB_DISABLED` | ไม่ได้ตั้งค่า cache ไว้ |
 
-`PUBSUB_DISABLED` is deliberately fatal rather than a silent no-op. A subscriber
-that receives nothing forever is a service that looks healthy while doing none of
-its work — the failure everybody discovers a week later.
+`PUBSUB_DISABLED` ตั้งใจให้ทำงานต่อไม่ได้ แทนที่จะไม่ทำอะไรแบบเงียบๆ เพราะ subscriber ที่ไม่ได้รับอะไรเลยตลอดไป
+คือ service ที่ดูปกติดีทั้งที่ไม่ได้ทำงานของตัวเองเลย และเป็นความผิดพลาดที่ทุกคนมารู้เอาตอนผ่านไปหนึ่งสัปดาห์
 
-## Running one as its own process
+<a id="running-one-as-its-own-process"></a>
 
-A subscriber does not need an HTTP server. A consumer-only deployment is a
-`main` that starts one and waits:
+## รันเป็น process แยก
+
+subscriber ไม่จำเป็นต้องมี HTTP server ถ้าจะ deploy แบบมีแต่ consumer
+ก็คือ `main` ที่ start subscriber ขึ้นมาแล้วรอ:
 
 ```go
 func main() {
@@ -205,5 +211,4 @@ func main() {
 }
 ```
 
-See [Lifecycle & roles](./lifecycle.md) for running the same binary in several
-roles.
+ดู [Lifecycle & roles](./lifecycle.md) เรื่องการรัน binary เดียวกันในหลาย role

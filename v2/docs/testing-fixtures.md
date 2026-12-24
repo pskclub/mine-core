@@ -101,9 +101,9 @@ ctx := coretest.NewContext(t,
 )
 ```
 
-ไม่ได้ตั้ง = capability นั้นคืน `nil` (ไม่ panic) โค้ดที่เช็ค `if ctx.MQ() != nil`
-จึงเทสได้ทั้งสองทาง ยกเว้น cache ที่ไม่เคยเป็น `nil` — ถ้าไม่ได้ตั้งจะได้ handle ที่อ่าน
-miss/เขียนทิ้ง ถ้าอยากได้ของจริงในเทสใช้ `core.NewMemoryCache()`
+ไม่ได้ตั้ง = ได้ handle ที่ปิดอยู่ ไม่ใช่ `nil` และไม่ใช่ตัวใน memory: `ctx.MQ()`, `ctx.Storage()`, `ctx.DBMongo()`
+fail ทุก call ด้วย `*_DISABLED` ส่วน `ctx.Cache()` อ่าน miss และเขียนทิ้ง เช็กด้วย `Enabled()` ไม่ใช่ `!= nil`
+อยากได้ของที่ใช้งานได้ในเทสให้ใส่เอง เช่น `core.NewMemoryCache()` ([Mocks](./testing-mock.md))
 
 ### `WithoutDefaultTransaction()`
 
@@ -171,6 +171,8 @@ func seedUsers(t *testing.T, ctx core.IContext, emails ...string) []models.User 
 เหตุผล: ถ้า seed ด้วย `svc.Create()` แล้ววันหนึ่ง `Create` พัง เทสของ `Pagination`
 จะพังตามไปด้วยทั้งที่ pagination ไม่ได้ผิด — อ่าน failure แล้วหลงทาง
 
-> ⚠️ ระวังจุดบอดจาก seed: ถ้า seed ตั้ง `FullName = "Seed " + email` ทุกแถวจะมี
-> อีเมลอยู่ในชื่อเสมอ เทสที่ค้นด้วยอีเมลจะผ่านแม้โค้ดจะเลิกค้นอีเมลไปแล้ว
-> ให้ seed อย่างน้อยหนึ่งแถวที่ **ชื่อกับอีเมลไม่เกี่ยวกันเลย**
+::: warning
+ระวังจุดบอดจาก seed: ถ้า seed ตั้ง `FullName = "Seed " + email` ทุกแถวจะมี
+อีเมลอยู่ในชื่อเสมอ เทสที่ค้นด้วยอีเมลจะผ่านแม้โค้ดจะเลิกค้นอีเมลไปแล้ว
+ให้ seed อย่างน้อยหนึ่งแถวที่ **ชื่อกับอีเมลไม่เกี่ยวกันเลย**
+:::

@@ -2241,6 +2241,9 @@ var validatorEntries = map[string]string{
 	"Bool":  "bool",
 	"Arr":   "array",
 	"Time":  "time",
+	// Field takes a value of any type and says only whether it was sent; the
+	// struct field's own type is what the schema describes
+	"Field": "any",
 }
 
 // rulesFor reads the rules a struct states in its Valid/Validate method. The
