@@ -32,7 +32,8 @@ type account struct {
 	Name    string        `bson:"name"`
 	Profile profile       `bson:"profile"`
 	Items   []item        `bson:"items"`
-	Tags    []string      `bson:"tags"`
+	// omitempty, because a nil slice is stored as null and $addToSet refuses one
+	Tags []string `bson:"tags,omitempty"`
 }
 
 var accountCollection = "coretest_accounts"
