@@ -49,10 +49,11 @@ services:
       start_period: 5s
 
   minio:
-    # quay.io, not Docker Hub: MinIO stopped publishing community images to
-    # docker.io/minio/minio, and anonymous pulls there are now denied. Same
-    # image and tag -- it still ships `mc`, which the healthcheck relies on.
-    image: quay.io/minio/minio:RELEASE.2025-04-22T22-12-26Z
+    # Silo, the MinIO fork Pigsty maintains: MinIO ships its community edition
+    # as source only, and anonymous pulls of minio/minio are denied on both
+    # Docker Hub and quay.io. Same S3 API and MINIO_* variables. Not the
+    # -distroless variant: the healthcheck relies on the `mc` in this one.
+    image: pgsty/silo:RELEASE.2026-12-16T00-00-00Z
     command: ["server", "/data"]
     environment:
       MINIO_ROOT_USER: minioadmin

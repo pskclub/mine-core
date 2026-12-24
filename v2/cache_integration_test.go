@@ -99,8 +99,11 @@ func TestRedisCache_incrScriptSetsTheWindowOnce(t *testing.T) {
 	_, err = c.Incr("rate", 1, 2*time.Second)
 	require.NoError(t, err)
 
-	ttl, err := c.TTL("rate")
-	require.NoError(t, err)
+	// PTTL, because TTL answers in whole seconds and rounds what is left of the
+	// window back up to 2s
+	ttl, pttlErr := c.Redis().PTTL(context.Background(), c.Prefix()+"rate").Result()
+	require.NoError(t, pttlErr)
+	assert.Greater(t, ttl, time.Duration(0))
 	assert.Less(t, ttl, 1900*time.Millisecond, "the window must not slide with traffic inside it")
 }
 
