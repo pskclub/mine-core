@@ -113,7 +113,7 @@ jobs:
       # Pinned: a new golangci-lint release can add checks, and a lint job that
       # turns red with no change to the code teaches everyone to ignore it.
       # Bump deliberately, together with any fixes the new version asks for.
-      - uses: golangci/golangci-lint-action@v9
+      - uses: golangci/golangci-lint-action@v10
         with:
           version: v2.15.0
           working-directory: v2
